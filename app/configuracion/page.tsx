@@ -6,6 +6,7 @@ import { useDashboard } from "../components/DashboardProvider";
 import AdminGate from "../components/config/AdminGate";
 import DevicesSection from "../components/config/DevicesSection";
 import PasswordSection from "../components/config/PasswordSection";
+import ThemeSection from "../components/config/ThemeSection";
 import { generateDailySummary } from "../lib/notifications/whatsapp-service";
 import { runDailyReportMock } from "../lib/cron/daily-report-mock";
 import { useRolSesion } from "../lib/useRol";
@@ -209,6 +210,10 @@ export default function ConfiguracionPage() {
             </p>
           )}
         </section>
+
+        {/* Apariencia: tema claro / oscuro. Es una preferencia del equipo, no del
+            negocio, así que no se gatea por rol ni toca Supabase. */}
+        <ThemeSection />
 
         {/* Seguridad de la cuenta: cambio de contraseña (Supabase Auth) */}
         <PasswordSection />

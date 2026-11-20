@@ -4,6 +4,7 @@ import "./globals.css";
 import { DashboardProvider } from "./components/DashboardProvider";
 import GlobalToast from "./components/GlobalToast";
 import ServiceWorkerRegister from "./components/ServiceWorkerRegister";
+import { THEME_INIT_SCRIPT } from "./lib/theme";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -35,7 +36,8 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: 'cover',
-  colorScheme: 'dark',
+  // El tema lo decide el usuario en Configuración; la app soporta los dos.
+  colorScheme: 'light dark',
   themeColor: '#7c3aed',
 };
 
@@ -48,7 +50,15 @@ export default function RootLayout({
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      /* El script de <head> le añade `light`/`dark` a <html> antes de hidratar. */
+      suppressHydrationWarning
     >
+      <head>
+        {/* Aplica el tema guardado mientras el navegador parsea el HTML, o sea
+            antes del primer pintado: sin esto, abrir la app en modo claro
+            mostraría un destello oscuro en cada recarga. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body className="min-h-full flex flex-col">
         <DashboardProvider>
           {children}
