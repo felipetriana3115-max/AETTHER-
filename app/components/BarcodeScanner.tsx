@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { findByBarcode } from "../lib/offline/catalog";
+import { buscarCodigoRAM } from "../lib/offline/catalogo-ram";
 import type { ProductoLocal } from "../lib/offline/db";
 
 /**
@@ -21,11 +22,19 @@ import type { ProductoLocal } from "../lib/offline/db";
  * responsabilidad del padre (venta_actual), lo que mantiene el componente
  * desacoplado y reusable (POS, entradas de inventario, etc.).
  *
- * MODO SIN INTERNET: la búsqueda ya NO habla con Supabase directamente, sino con
- * `findByBarcode` (app/lib/offline/catalog), que consulta Supabase cuando hay red
- * y cae al catálogo cacheado en IndexedDB cuando no la hay. Así el escaneo sigue
- * funcionando sin conexión. El aislamiento por empresa lo impone RLS online y el
- * espejo local ya trae solo los productos de la empresa del usuario.
+ * RUTA RÁPIDA (la normal): el POS carga el catálogo vivo del tenant en un `Map`
+ * en RAM al abrir la caja, así que resolver un código es un `Map.get` SÍNCRONO:
+ * cero red, cero IndexedDB, cero `await`. Entre el pitido del lector y la línea
+ * en el carrito no hay ni un tick de E/S.
+ *
+ * RUTA LENTA (solo mientras el índice aún no está): se cae a `findByBarcode`
+ * (app/lib/offline/catalog), que consulta Supabase con red y el espejo de Dexie
+ * sin ella. Es el único camino asíncrono que queda.
+ *
+ * AISLAMIENTO: el índice en RAM está llaveado por `empresaId` y `buscarCodigoRAM`
+ * exige ese mismo id (se purga si no coincide); online manda RLS. El prop
+ * `empresaId` lo resuelve el POS UNA vez al montar, para que el escaneo no tenga
+ * que tocar `auth` en cada lectura.
  */
 
 /**
@@ -57,7 +66,16 @@ type Props = {
   placeholder?: string;
   /** Autofoco al montar (activo por defecto: es el flujo de caja rápido). */
   autoFocus?: boolean;
+  /**
+   * Empresa (tenant) activa. Es la llave del índice en RAM: sin ella —o si no
+   * coincide con la del índice— no se usa la ruta rápida y se cae al camino
+   * asíncrono, que vuelve a resolver la empresa por su cuenta.
+   */
+  empresaId?: string | null;
 };
+
+/** Debounce de la búsqueda al escribir (ms). */
+const DEBOUNCE_MS = 150;
 
 function BarcodeScanner(
   {
@@ -66,6 +84,7 @@ function BarcodeScanner(
     onError,
     placeholder = "Escanea o escribe el código de barras… (Enter)",
     autoFocus = true,
+    empresaId = null,
   }: Props,
   ref: React.Ref<BarcodeScannerHandle>,
 ) {
@@ -84,10 +103,48 @@ function BarcodeScanner(
   }, []);
 
   /**
-   * Busca el producto por `codigo_barras` EXACTO (online con fallback local). Si
-   * hay coincidencia la emite por `onScan` y limpia el campo (listo para el
-   * siguiente). `reportarNoEncontrado` solo se activa con Enter: mientras se
-   * escribe no molestamos con avisos de "no encontrado".
+   * Entrega el producto hallado: limpia el campo y lo manda al carrito. Está
+   * aparte porque lo usan la ruta síncrona y la asíncrona.
+   */
+  const entregar = useCallback(
+    (prod: ProductoEscaneado) => {
+      setCodigo("");
+      ultimoRef.current = "";
+      onScan(prod);
+    },
+    [onScan],
+  );
+
+  /** Camino LENTO: solo cuando el índice en RAM aún no está disponible. */
+  const buscarRemoto = useCallback(
+    async (valor: string, reportarNoEncontrado: boolean, devolverFoco: boolean) => {
+      if (buscandoRef.current) return;
+      buscandoRef.current = true;
+      try {
+        const prod = await findByBarcode(valor);
+        if (!prod) {
+          if (reportarNoEncontrado) onNotFound?.(valor);
+          return;
+        }
+        entregar(prod);
+      } catch (e) {
+        console.error("[BarcodeScanner] Error al buscar el producto:", e);
+        onError?.("Error al buscar el producto.");
+      } finally {
+        buscandoRef.current = false;
+        if (devolverFoco) inputRef.current?.focus();
+      }
+    },
+    [entregar, onNotFound, onError],
+  );
+
+  /**
+   * Resuelve el código. SÍNCRONO cuando el catálogo del tenant está en RAM (el
+   * caso normal en caja): no devuelve promesa, no cede el hilo y el producto
+   * entra al carrito en el mismo tick del Enter.
+   *
+   * `reportarNoEncontrado` solo se activa con Enter: mientras se escribe, un
+   * código a medias no es un error que merezca aviso.
    *
    * `devolverFoco` existe por la cámara: en un móvil, reenfocar el input al
    * terminar levantaría el teclado virtual encima del carrito justo después de
@@ -95,33 +152,31 @@ function BarcodeScanner(
    * foco de vuelta para encadenar escaneos.
    */
   const buscar = useCallback(
-    async (valorCrudo: string, reportarNoEncontrado: boolean, devolverFoco = true) => {
+    (valorCrudo: string, reportarNoEncontrado: boolean, devolverFoco = true) => {
       const valor = valorCrudo.trim();
       if (!valor || buscandoRef.current) return;
       if (!reportarNoEncontrado && valor === ultimoRef.current) return;
       ultimoRef.current = valor;
 
-      buscandoRef.current = true;
-      try {
-        const prod = await findByBarcode(valor);
-        if (!prod) {
-          // Al escribir aún puede ser un código parcial → silencio hasta Enter.
-          if (reportarNoEncontrado) onNotFound?.(valor);
-          return;
+      // `undefined` = no hay índice para este tenant todavía → camino lento.
+      const enRam = buscarCodigoRAM(empresaId, valor);
+      if (enRam !== undefined) {
+        if (enRam) {
+          entregar(enRam);
+          // Solo se reenfoca tras un acierto: en el debounce "al escribir" un
+          // focus() incondicional le arrebataría el cursor al cajero que acaba
+          // de tocar la cantidad de una línea del carrito.
+          if (devolverFoco) inputRef.current?.focus();
+        } else if (reportarNoEncontrado) {
+          onNotFound?.(valor);
+          if (devolverFoco) inputRef.current?.focus();
         }
-
-        setCodigo(""); // Coincidencia: limpia para el siguiente código.
-        ultimoRef.current = "";
-        onScan(prod);
-      } catch (e) {
-        console.error("[BarcodeScanner] Error al buscar el producto:", e);
-        onError?.("Error al buscar el producto.");
-      } finally {
-        buscandoRef.current = false;
-        if (devolverFoco) inputRef.current?.focus(); // listo para el siguiente escaneo
+        return;
       }
+
+      void buscarRemoto(valor, reportarNoEncontrado, devolverFoco);
     },
-    [onScan, onNotFound, onError],
+    [empresaId, entregar, buscarRemoto, onNotFound],
   );
 
   // Expone `focus()` (el POS reenfoca el escáner tras cobrar) y `escanear()`
@@ -135,19 +190,20 @@ function BarcodeScanner(
         // queremos que una búsqueda a medio teclear lo pise.
         if (debounceRef.current) clearTimeout(debounceRef.current);
         setCodigo(valor); // visible en el input, como si lo hubiera tecleado el lector
-        void buscar(valor, true, false);
+        buscar(valor, true, false);
       },
     }),
     [buscar],
   );
 
-  // Búsqueda "al escribir": debounce corto para no consultar en cada tecla y
-  // añadir el producto en cuanto lo tecleado coincida con un código de barras.
+  // Búsqueda "al escribir": 150 ms de debounce. Con el índice en RAM el coste
+  // real de cada intento es un `Map.get`, así que el debounce existe solo para
+  // no reconciliar React en cada pulsación del lector, no para ahorrar red.
   const onChange = useCallback(
     (valor: string) => {
       setCodigo(valor);
       if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => buscar(valor, false), 250);
+      debounceRef.current = setTimeout(() => buscar(valor, false), DEBOUNCE_MS);
     },
     [buscar],
   );
@@ -158,7 +214,7 @@ function BarcodeScanner(
       if (e.key !== "Enter") return;
       e.preventDefault();
       if (debounceRef.current) clearTimeout(debounceRef.current);
-      void buscar(codigo, true);
+      buscar(codigo, true);
     },
     [codigo, buscar],
   );

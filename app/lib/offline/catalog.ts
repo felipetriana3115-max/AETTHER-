@@ -1,18 +1,25 @@
 /**
  * Modo Sin Internet — catálogo de productos con fallback local.
  *
- * Estrategia "online-first con red de seguridad":
- *  - Con conexión, la fuente de verdad sigue siendo Supabase (RLS aísla por
- *    empresa). Cada lectura refresca de paso el espejo local en Dexie.
- *  - Sin conexión, se responde desde Dexie con el último catálogo cacheado.
+ * TRES NIVELES, de más rápido a más lento:
+ *  1. RAM (`catalogo-ram.ts`) — el índice que usa el flujo crítico del POS.
+ *     Lo llena `cargarCatalogoEnRAM()` al abrir la caja y a partir de ahí el
+ *     escaneo y la búsqueda son `Map.get`: cero red, cero disco.
+ *  2. Dexie/IndexedDB — espejo en disco, sellado con el `empresa_id` dueño.
+ *     Es lo que permite abrir la caja SIN RED; un espejo de otro tenant no se
+ *     usa, se borra.
+ *  3. Supabase — fuente de verdad (RLS aísla por empresa, y además filtramos
+ *     por `empresa_id` explícitamente como defensa en profundidad).
  *
- * Así el scanner y el grid de frecuentes del POS funcionan igual con o sin red,
- * sin duplicar la lógica de consulta en cada componente.
+ * Las funciones puntuales (`findByBarcode`) siguen siendo online-first con
+ * fallback al espejo: las usa el ALTA de productos, donde el servidor tiene que
+ * mandar. El POS no pasa por ahí salvo mientras el índice aún se carga.
  */
 
 import { supabase, getEmpresaIdActiva } from "../auth";
-import { normalizarCodigoBarras } from "../productos";
-import { getDB, type ProductoLocal } from "./db";
+import { normalizarCodigoBarras } from "../codigo-barras";
+import { getDB, META_TENANT, type ProductoLocal } from "./db";
+import { ajustarStockRAM, cargarCatalogoRAM } from "./catalogo-ram";
 
 /** ¿Hay conexión de red? En SSR asumimos que sí (no hay `navigator`). */
 export function isOnline(): boolean {
@@ -67,8 +74,7 @@ function normalizar(row: Record<string, unknown>): ProductoLocal {
  * Devuelve el nº de productos cacheados, o -1 si no se pudo (sin red / error).
  */
 export async function cacheCatalogo(): Promise<number> {
-  const db = getDB();
-  if (!db || !isOnline()) return -1;
+  if (!isOnline()) return -1;
 
   // DEFENSA EN PROFUNDIDAD: además de RLS, filtramos por la empresa de la sesión
   // viva para no cachear jamás productos de otro tenant en el espejo local.
@@ -88,11 +94,74 @@ export async function cacheCatalogo(): Promise<number> {
   }
 
   const productos = (data as Record<string, unknown>[]).map(normalizar);
-  await db.transaction("rw", db.productos, async () => {
-    await db.productos.clear();
-    await db.productos.bulkPut(productos);
-  });
+  // RAM PRIMERO: el escaneo y la búsqueda del POS quedan operativos en cuanto
+  // llega la respuesta, sin esperar a que IndexedDB termine de escribir (que en
+  // un disco lento con miles de filas puede tardar cientos de ms).
+  cargarCatalogoRAM(empresaId, productos);
+  void escribirEspejo(productos, empresaId);
   return productos.length;
+}
+
+/**
+ * Vuelca el catálogo al espejo de Dexie en UNA sola transacción `rw`
+ * (clear + bulkPut + sello de tenant). Se invoca sin `await` desde el flujo del
+ * POS: el espejo solo hace falta en el próximo arranque sin red, nunca en el
+ * cobro en curso.
+ *
+ * El sello va DENTRO de la misma transacción a propósito: o quedan los productos
+ * con su dueño, o no queda nada. Un espejo sin sello (o con otro) se descarta.
+ */
+async function escribirEspejo(productos: ProductoLocal[], empresaId: string): Promise<void> {
+  const db = getDB();
+  if (!db) return;
+  try {
+    await db.transaction("rw", db.productos, db.meta, async () => {
+      await db.productos.clear();
+      await db.productos.bulkPut(productos);
+      await db.meta.put({ clave: META_TENANT, valor: empresaId });
+    });
+  } catch (e) {
+    console.warn("[offline] No se pudo escribir el espejo local:", e);
+  }
+}
+
+/**
+ * Deja el catálogo del tenant LISTO EN RAM para el flujo crítico del POS.
+ *
+ * Con red descarga el catálogo vivo (y de paso refresca el espejo); sin red
+ * levanta el índice desde Dexie, que es la última foto buena. Devuelve cuántos
+ * productos quedaron indexados (0 = no hay nada con lo que operar).
+ *
+ * El `empresaId` se resuelve UNA vez aquí y se usa como llave del índice: a
+ * partir de este punto ni el escaneo ni la búsqueda vuelven a tocar auth.
+ */
+export async function cargarCatalogoEnRAM(empresaId: string): Promise<number> {
+  if (!empresaId) return 0;
+  if (isOnline()) {
+    const n = await cacheCatalogo();
+    if (n >= 0) return n;
+  }
+  // Sin red (o fallo de la descarga): índice desde el espejo local, PERO solo
+  // si lleva el sello de esta misma empresa. IndexedDB sobrevive al logout, así
+  // que un espejo de otro tenant en este equipo se borra en vez de usarse.
+  const db = getDB();
+  if (!db) return 0;
+  try {
+    const sello = await db.meta.get(META_TENANT);
+    if (sello?.valor !== empresaId) {
+      await db.transaction("rw", db.productos, db.meta, async () => {
+        await db.productos.clear();
+        await db.meta.delete(META_TENANT);
+      });
+      return 0;
+    }
+    const locales = await db.productos.toArray();
+    cargarCatalogoRAM(empresaId, locales);
+    return locales.length;
+  } catch (e) {
+    console.warn("[offline] No se pudo levantar el catálogo local:", e);
+    return 0;
+  }
 }
 
 /**
@@ -189,52 +258,37 @@ export async function purgarArchivadosLocal(): Promise<void> {
 }
 
 /**
- * Productos para el grid táctil de "frecuentes". Con red, los primeros N por
- * nombre desde Supabase; sin red, desde el espejo local.
- */
-export async function getFrecuentes(limit = 12): Promise<ProductoLocal[]> {
-  const db = getDB();
-
-  // Igual que findByBarcode: sin empresa resuelta no consultamos online.
-  const empresaId = isOnline() ? await getEmpresaIdActiva() : null;
-  if (empresaId) {
-    try {
-      const { data, error } = await supabase
-        .from("productos")
-        .select(SELECT_PRODUCTO)
-        .eq("empresa_id", empresaId)
-        .is(COL_BORRADO, null) // el grid del POS no ofrece productos archivados
-        .order("descripcion", { ascending: true })
-        .limit(limit);
-      if (!error && data) {
-        return (data as Record<string, unknown>[]).map(normalizar);
-      }
-    } catch {
-      // fallback local abajo.
-    }
-  }
-
-  if (!db) return [];
-  return db.productos.orderBy("id").limit(limit).toArray();
-}
-
-/**
  * Descuenta stock en el espejo local tras un cobro sin conexión, para que el
  * grid y las validaciones locales reflejen el inventario disponible mientras no
  * haya red. El servidor es la fuente de verdad al sincronizar.
  */
 export async function descontarStockLocal(
   items: { id: string | number; qty: number; esComun: boolean }[],
+  /** Tenant dueño del índice en RAM; sin él solo se toca el espejo de Dexie. */
+  empresaId?: string | null,
 ): Promise<void> {
+  // 1) RAM primero y SÍNCRONO: es lo que ve el cajero en el grid y lo que valida
+  //    el siguiente escaneo. Cuesta microsegundos.
+  ajustarStockRAM(empresaId, items);
+
+  // 2) Espejo en disco: una sola lectura `bulkGet` + un solo `bulkPut` dentro de
+  //    UNA transacción, en vez de un get/put por línea (N× el coste en un disco
+  //    lento). Quien llama no necesita esperar a que termine.
   const db = getDB();
   if (!db) return;
-  await db.transaction("rw", db.productos, async () => {
-    for (const it of items) {
-      if (it.esComun) continue;
-      const prod = await db.productos.get(it.id);
-      if (prod) {
-        await db.productos.put({ ...prod, stock_actual: prod.stock_actual - it.qty });
+  const reales = items.filter((it) => !it.esComun);
+  if (reales.length === 0) return;
+  try {
+    await db.transaction("rw", db.productos, async () => {
+      const actuales = await db.productos.bulkGet(reales.map((it) => it.id));
+      const cambios: ProductoLocal[] = [];
+      for (let i = 0; i < reales.length; i++) {
+        const prod = actuales[i];
+        if (prod) cambios.push({ ...prod, stock_actual: prod.stock_actual - reales[i].qty });
       }
-    }
-  });
+      if (cambios.length > 0) await db.productos.bulkPut(cambios);
+    });
+  } catch (e) {
+    console.warn("[offline] No se pudo descontar stock en el espejo local:", e);
+  }
 }

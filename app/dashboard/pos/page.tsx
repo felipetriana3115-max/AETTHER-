@@ -30,7 +30,13 @@ import {
 } from "../../lib/pagos";
 import { fetchTirilla, DEFAULT_TIRILLA, type TirillaConfig } from "../../lib/tirilla";
 import { openCashDrawer, printReceipt, type ReceiptData } from "../../lib/receipt";
-import { cacheCatalogo, descontarStockLocal, getFrecuentes } from "../../lib/offline/catalog";
+import { cargarCatalogoEnRAM, descontarStockLocal } from "../../lib/offline/catalog";
+import {
+  buscarTextoRAM,
+  primerosRAM,
+  suscribirCatalogoRAM,
+  versionCatalogoRAM,
+} from "../../lib/offline/catalogo-ram";
 import { enqueueVenta } from "../../lib/offline/outbox";
 import { useOffline } from "../../lib/offline/useOffline";
 import { useRolSesion } from "../../lib/useRol";
@@ -41,7 +47,7 @@ import {
   etiquetaPorDefecto,
   haceCuanto,
   loadEstadoCaja,
-  saveEstadoCaja,
+  programarGuardadoCaja,
   type CarritoEnEspera,
   type LineaCarrito,
   type Producto,
@@ -117,6 +123,16 @@ const MONTOS_RAPIDOS = [10000, 20000, 50000, 100000];
  * sea estable entre renders.
  */
 const SIN_SUSCRIPCION = () => () => {};
+
+/** Debounce del buscador por nombre (ms). */
+const BUSQUEDA_DEBOUNCE_MS = 150;
+
+/**
+ * Tope de resultados que se PINTAN. El filtro en RAM corta en cuanto los llena,
+ * así que un catálogo de 10 000 ítems cuesta lo mismo que uno de 100: lo caro
+ * en un equipo con poca RAM no es comparar cadenas, es montar nodos del DOM.
+ */
+const MAX_RESULTADOS = 15;
 
 /** Casilla vacía del desglose mixto (un importe por medio de caja). */
 const MONTOS_MIXTO_VACIO: Record<MetodoCaja, string> = {
@@ -265,6 +281,43 @@ const TarjetaProducto = memo(function TarjetaProducto({
       <span className="text-sm font-semibold text-violet-300">{formatCOP(producto.precio)}</span>
       <span className={`text-xs ${agotado ? "font-semibold text-red-400" : "text-zinc-500"}`}>
         {agotado ? "AGOTADO" : `Stock: ${producto.stock_actual}`}
+      </span>
+    </button>
+  );
+});
+
+/**
+ * Fila del buscador por nombre. Memoizada y deliberadamente plana: sin imagen,
+ * sin gradientes y sin transiciones. Se repinta hasta 15 veces por búsqueda en
+ * equipos con poca RAM, así que cada nodo de más se paga en cada pulsación.
+ */
+const FilaResultado = memo(function FilaResultado({
+  producto,
+  onAgregar,
+}: {
+  producto: Producto;
+  onAgregar: (p: Producto) => void;
+}) {
+  const agotado = producto.stock_actual <= 0;
+  return (
+    <button
+      type="button"
+      onClick={() => onAgregar(producto)}
+      disabled={agotado}
+      className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left ${
+        agotado ? "cursor-not-allowed opacity-50" : "hover:bg-violet-500/10"
+      }`}
+    >
+      <span className="min-w-0 flex-1 truncate text-sm text-zinc-100">{producto.nombre}</span>
+      <span className="shrink-0 text-sm font-semibold tabular-nums text-violet-300">
+        {formatCOP(producto.precio)}
+      </span>
+      <span
+        className={`w-20 shrink-0 text-right text-xs tabular-nums ${
+          agotado ? "font-semibold text-red-400" : "text-zinc-500"
+        }`}
+      >
+        {agotado ? "AGOTADO" : `Stock ${producto.stock_actual}`}
       </span>
     </button>
   );
@@ -506,7 +559,19 @@ export default function PosPage() {
    * Es gateo de UI; el aislamiento de datos lo sigue imponiendo RLS.
    */
   const { esAdministrador } = useRolSesion();
-  const [frecuentes, setFrecuentes] = useState<Producto[]>([]);
+
+  /**
+   * Empresa (tenant) activa, resuelta UNA sola vez al montar la caja. Es la
+   * llave del catálogo en RAM: con ella el escaneo y la búsqueda no vuelven a
+   * tocar `auth` ni la red en toda la sesión de caja.
+   */
+  const [empresaId, setEmpresaId] = useState<string | null>(null);
+  // Buscador por nombre: `busqueda` es lo que se ve en el input (inmediato) y
+  // `termino` lo que realmente se consulta, 150 ms después. Los resultados se
+  // DERIVAN de `termino`, no viven en estado: un `setState` menos por tecla.
+  const [busqueda, setBusqueda] = useState("");
+  const [termino, setTermino] = useState("");
+  const debounceBusquedaRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [carrito, setCarrito] = useState<LineaCarrito[]>([]);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [cobrando, setCobrando] = useState(false);
@@ -605,9 +670,12 @@ export default function PosPage() {
     setHidratado(true);
   }, []);
 
+  // Espejado DIFERIDO: `programarGuardadoCaja` agrupa la ráfaga y hace el
+  // `JSON.stringify` en un hueco libre del hilo (y lo fuerza al ocultar la
+  // pestaña). Antes esto serializaba el carrito entero en cada unidad sumada.
   useEffect(() => {
     if (!hidratado) return;
-    saveEstadoCaja({ carrito, enEspera, cliente: clienteSel });
+    programarGuardadoCaja({ carrito, enEspera, cliente: clienteSel });
   }, [hidratado, carrito, enEspera, clienteSel]);
 
   // Modo Sin Internet: estado de red + cola local de ventas. Al terminar una
@@ -624,6 +692,17 @@ export default function PosPage() {
    * y el cliente lo recalcula al montar.
    */
   const camaraDisponible = useSyncExternalStore(SIN_SUSCRIPCION, soportaCamara, () => false);
+
+  /**
+   * Marca el <body> mientras la caja está abierta. La clase apaga transiciones
+   * y `backdrop-filter` SOLO en esta vista (ver `.pos-caja` en globals.css):
+   * es el repintado por frame lo que hace sentir lento el POS en una all-in-one
+   * de gama baja, no el JavaScript.
+   */
+  useEffect(() => {
+    document.body.classList.add("pos-caja");
+    return () => document.body.classList.remove("pos-caja");
+  }, []);
 
   // Autolimpia el feedback tras unos segundos para no dejar alertas pegadas.
   useEffect(() => {
@@ -647,22 +726,88 @@ export default function PosPage() {
     };
   }, []);
 
-  // Carga inicial del grid táctil + cacheo del catálogo para uso sin conexión.
-  // `cacheCatalogo` refresca el espejo local completo (lo usan el scanner y la
-  // búsqueda cuando no hay red); `getFrecuentes` responde desde Supabase con red
-  // o desde IndexedDB sin ella.
+  /**
+   * Arranque del catálogo: resuelve el tenant UNA vez y carga sus productos
+   * vivos en RAM (desde Supabase con red, desde el espejo de Dexie sin ella).
+   *
+   * A partir de aquí el flujo crítico —escaneo, búsqueda y validación de
+   * stock— es memoria pura. Esta es la ÚNICA llamada a `auth`/red del camino de
+   * caja, y ocurre mientras el cajero todavía está abriendo la pantalla.
+   */
   useEffect(() => {
     let activo = true;
     (async () => {
-      void cacheCatalogo();
-      const productos = await getFrecuentes(12);
-      if (!activo) return;
-      setFrecuentes(productos as Producto[]);
+      const id = await getEmpresaIdActiva();
+      if (!activo || !id) return;
+      setEmpresaId(id);
+      await cargarCatalogoEnRAM(id);
     })();
     return () => {
       activo = false;
     };
   }, []);
+
+  /**
+   * Versión del índice en RAM. El cobro descuenta stock en memoria de forma
+   * síncrona; suscribirse aquí hace que el grid y los resultados de búsqueda
+   * reflejen ese descuento sin releer nada de disco.
+   */
+  const versionCatalogo = useSyncExternalStore(
+    suscribirCatalogoRAM,
+    versionCatalogoRAM,
+    () => 0,
+  );
+
+  /**
+   * Buscador por nombre: 100 % en RAM, con 150 ms de debounce y tope de 15
+   * resultados en pantalla. Ni una lectura a disco ni a red por pulsación.
+   */
+  /**
+   * Grid táctil de "frecuentes": se DERIVA del índice en RAM en vez de vivir en
+   * su propio estado. Así el descuento de stock de un cobro ya se refleja aquí
+   * (el `versionCatalogo` cambia) sin un `setState` extra ni recorrer el carrito.
+   */
+  const frecuentes = useMemo(() => {
+    // `versionCatalogo` no se usa en el cuerpo: es SOLO el disparador de la
+    // invalidación (el índice en RAM es un almacén externo, no estado de React).
+    void versionCatalogo;
+    return primerosRAM(empresaId, 12) as Producto[];
+  }, [empresaId, versionCatalogo]);
+
+  /**
+   * Resultados del buscador: se derivan del índice en RAM. Con menos de 2
+   * caracteres no se busca (medio catálogo coincidiría y montar esas filas es
+   * justo lo caro en un equipo lento).
+   */
+  const resultados = useMemo(() => {
+    void versionCatalogo; // disparador de invalidación (ver `frecuentes`)
+    if (termino.length < 2) return [];
+    return buscarTextoRAM(empresaId, termino, MAX_RESULTADOS) as Producto[];
+  }, [termino, empresaId, versionCatalogo]);
+
+  /** Teclear solo repinta el input; la búsqueda se dispara 150 ms después. */
+  const alEscribirBusqueda = useCallback((valor: string) => {
+    setBusqueda(valor);
+    if (debounceBusquedaRef.current) clearTimeout(debounceBusquedaRef.current);
+    debounceBusquedaRef.current = setTimeout(
+      () => setTermino(valor.trim()),
+      BUSQUEDA_DEBOUNCE_MS,
+    );
+  }, []);
+
+  const limpiarBusqueda = useCallback(() => {
+    if (debounceBusquedaRef.current) clearTimeout(debounceBusquedaRef.current);
+    setBusqueda("");
+    setTermino("");
+  }, []);
+
+  // Cancela el debounce en vuelo al salir del POS.
+  useEffect(
+    () => () => {
+      if (debounceBusquedaRef.current) clearTimeout(debounceBusquedaRef.current);
+    },
+    [],
+  );
 
   // Carga las ventas del día para la tarjeta "Vendido hoy". Solo si quien cobra
   // es el dueño: al empleado no se le pinta la tarjeta, así que tampoco se
@@ -838,6 +983,20 @@ export default function PosPage() {
   );
 
   /** Alterna la línea seleccionada (para la tecla Supr). Identidad estable. */
+  /**
+   * Agrega desde el buscador y deja la caja lista para lo siguiente: limpia el
+   * término (la lista de 15 filas desaparece del DOM) y devuelve el foco al
+   * escáner, que es donde cae el próximo producto.
+   */
+  const agregarDesdeBusqueda = useCallback(
+    (p: Producto) => {
+      agregar(p);
+      limpiarBusqueda();
+      inputRef.current?.focus();
+    },
+    [agregar, limpiarBusqueda],
+  );
+
   const seleccionar = useCallback((id: string | number) => {
     setSeleccionado((sel) => (sel === id ? null : id));
   }, []);
@@ -1142,19 +1301,24 @@ export default function PosPage() {
   // ── Cobro (transacción de venta) ─────────────────────────────────────────────
 
   /**
-   * Procesa la venta con el método de pago elegido, con enfoque OFFLINE-FIRST.
+   * Procesa la venta con el método de pago elegido. LOCAL-FIRST y SÍNCRONO:
+   * la función NO devuelve promesa y no espera a nada antes de liberar la caja.
    *
-   * 1) La venta se persiste PRIMERO en la cola local (IndexedDB/Dexie) con un
-   *    `clientUuid` de idempotencia. Así jamás se pierde, haya red o no.
-   * 2) Se aplican los efectos optimistas: descuento de stock local, tirilla,
-   *    impresión y vaciado del carrito.
-   * 3) Si hay conexión, se dispara la sincronización, que envía la venta (y las
-   *    pendientes) a Supabase vía la RPC idempotente `registrar_venta_offline`.
-   *    Todo el cobro en el servidor (descuento + venta + corte) sigue siendo una
-   *    única transacción atómica; el `clientUuid` evita duplicados en reintentos.
+   * 1) CAMINO CRÍTICO (memoria pura, milisegundos): valida stock, arma la
+   *    tirilla, descuenta el stock en el índice en RAM, vacía el carrito y
+   *    devuelve el foco al escáner. Sin `await`, sin disco, sin red.
+   * 2) SEGUNDO PLANO: la venta entra en la cola local (IndexedDB) con su
+   *    `clientUuid` de idempotencia —de donde ya no se pierde—, se manda el
+   *    trabajo a la impresora y, si hay red, se drena la cola contra la RPC
+   *    idempotente `registrar_venta_offline`. Sin red no se hace nada especial:
+   *    el evento `online` y el latido de `useOffline` reintentan solos.
+   *
+   * El cobro en el servidor (descuento + venta + corte) sigue siendo una única
+   * transacción atómica, y el `clientUuid` evita duplicados en los reintentos.
+   * El mensaje verde definitivo solo aparece cuando el servidor lo confirma.
    */
   const cobrar = useCallback(
-    async (metodo: MetodoPago, efectivo?: PagoEfectivo, pagos?: PagoDesglose[]) => {
+    (metodo: MetodoPago, efectivo?: PagoEfectivo, pagos?: PagoDesglose[]) => {
       if (carrito.length === 0) {
         setFeedback({ tone: "error", msg: "El carrito está vacío." });
         return;
@@ -1190,65 +1354,109 @@ export default function PosPage() {
       }
 
       setCobrando(true);
-      try {
-        // `esComun` viaja en cada línea para que la RPC sepa cuáles saltan el
-        // descuento de inventario (mismo shape que ya usaba registrar_venta).
-        const items = carrito.map((l) => ({
-          id: l.id,
-          nombre: l.nombre,
-          qty: l.qty,
-          precio: l.precio,
-          esComun: l.esComun ?? false,
-        }));
 
-        // 1) Persistir en la cola local ANTES de tocar la red (durabilidad).
-        //    En fiado adjuntamos el cliente: la sincronización cargará el total a
-        //    su saldo vía registrar_venta_fiado (sin sumar al corte de caja).
-        const esFiado = metodo === "Fiado";
-        await enqueueVenta({
-          metodo,
-          total,
-          items,
-          clienteId: esFiado ? clienteSel?.id ?? null : null,
-          clienteNombre: esFiado ? clienteSel?.nombre ?? null : null,
-          // Con desglose, la cola lo envía por `registrar_venta_mixta`, que lo
-          // guarda en `ventas.pagos` y reparte cada monto en su bucket del corte.
-          pagos: pagos ?? null,
-        });
+      // ── CAMINO CRÍTICO ────────────────────────────────────────────────────
+      // Desde aquí hasta `setCarrito([])` NO hay un solo `await`, ni una
+      // petición, ni una escritura a disco: es aritmética y `setState`. La caja
+      // queda libre para el siguiente cliente en un puñado de milisegundos,
+      // aunque la impresora no responda, el disco esté saturado o no haya red.
+      const esFiado = metodo === "Fiado";
+      // `esComun` viaja en cada línea para que la RPC sepa cuáles saltan el
+      // descuento de inventario (mismo shape que ya usaba registrar_venta).
+      const items = carrito.map((l) => ({
+        id: l.id,
+        nombre: l.nombre,
+        qty: l.qty,
+        precio: l.precio,
+        esComun: l.esComun ?? false,
+      }));
 
-        // 2) Efectos optimistas: descuento local + grid + tirilla + impresión.
-        await descontarStockLocal(items);
-        setFrecuentes((prev) =>
-          prev.map((p) => {
-            const vendida = carrito.find((l) => l.id === p.id);
-            return vendida ? { ...p, stock_actual: p.stock_actual - vendida.qty } : p;
-          }),
-        );
+      // En la tirilla dejamos claro que fue a crédito y a nombre de quién.
+      const nombreFiado = esFiado ? clienteSel?.nombre ?? null : null;
+      const recibo: ReceiptData = {
+        businessName,
+        fecha: new Date().toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" }),
+        items: carrito.map((l) => ({ nombre: l.nombre, qty: l.qty, precio: l.precio })),
+        total,
+        // `pagos` es un desglose libre de líneas: con cobro fraccionado se
+        // imprime UNA LÍNEA POR MEDIO con su importe real (que es justo lo que
+        // el cliente necesita ver en la factura), y las dos extra siguen
+        // sirviendo para recibido/cambio sin tocar el formato de la tirilla.
+        pagos: [
+          ...(pagos && pagos.length > 0
+            ? pagos.map((p) => ({ metodo: p.metodo, monto: p.monto }))
+            : [{ metodo: nombreFiado ? `Fiado · ${nombreFiado}` : metodo, monto: total }]),
+          ...(efectivo
+            ? [
+                { metodo: "Recibido", monto: efectivo.recibido },
+                { metodo: "Cambio", monto: efectivo.devuelto },
+              ]
+            : []),
+        ],
+      };
 
-        // En la tirilla dejamos claro que fue a crédito y a nombre de quién.
-        const nombreFiado = esFiado ? clienteSel?.nombre ?? null : null;
-        const recibo: ReceiptData = {
-          businessName,
-          fecha: new Date().toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" }),
-          items: carrito.map((l) => ({ nombre: l.nombre, qty: l.qty, precio: l.precio })),
-          total,
-          // `pagos` es un desglose libre de líneas: con cobro fraccionado se
-          // imprime UNA LÍNEA POR MEDIO con su importe real (que es justo lo que
-          // el cliente necesita ver en la factura), y las dos extra siguen
-          // sirviendo para recibido/cambio sin tocar el formato de la tirilla.
-          pagos: [
-            ...(pagos && pagos.length > 0
-              ? pagos.map((p) => ({ metodo: p.metodo, monto: p.monto }))
-              : [{ metodo: nombreFiado ? `Fiado · ${nombreFiado}` : metodo, monto: total }]),
-            ...(efectivo
-              ? [
-                  { metodo: "Recibido", monto: efectivo.recibido },
-                  { metodo: "Cambio", monto: efectivo.devuelto },
-                ]
-              : []),
-          ],
-        };
-        setUltimaVenta(recibo);
+      const detallePagos = (pagos ?? [])
+        .map((p) => `${p.metodo} ${formatCOP(p.monto)}`)
+        .join(" + ");
+      const okMsg = esFiado
+        ? `Fiado a ${nombreFiado}: ${formatCOP(total)} cargado a su cuenta.`
+        : esMixto
+          ? `Venta cobrada en ${formatCOP(total)} fraccionado: ${detallePagos}.${
+              efectivo && efectivo.devuelto > 0
+                ? ` Devuelto ${formatCOP(efectivo.devuelto)}.`
+                : ""
+            }`
+          : efectivo
+            ? `Venta cobrada con Efectivo: ${formatCOP(total)} · Devuelto ${formatCOP(efectivo.devuelto)}.`
+            : `Venta cobrada con ${metodo}: ${formatCOP(total)}.`;
+
+      // Stock al día en RAM (lo lee el siguiente escaneo y lo pinta el grid). El
+      // espejo de Dexie se actualiza en la misma llamada, pero ya sin bloquear:
+      // `descontarStockLocal` ajusta la memoria ANTES de su primer `await`.
+      void descontarStockLocal(items, empresaId);
+
+      setUltimaVenta(recibo);
+      setCarrito([]);
+      // Soltamos el cliente tras fiar para no cargarle sin querer la próxima venta.
+      if (esFiado) setClienteSel(null);
+      // La venta está cobrada para el cajero; lo que falta (disco, impresora,
+      // servidor) ocurre detrás. El mensaje NO afirma todavía que se subió.
+      setFeedback({ tone: "ok", msg: `${okMsg} Guardando…` });
+      setCobrando(false);
+      inputRef.current?.focus();
+
+      // ── SEGUNDO PLANO ─────────────────────────────────────────────────────
+      // 1) Durabilidad: la venta entra en la cola local (IndexedDB) con su
+      //    `clientUuid` de idempotencia. 2) La impresora recibe su trabajo.
+      //    3) Si hay red, se drena la cola; si no, el latido de `useOffline` y
+      //    el evento `online` la reintentan solos. Nada de esto bloquea la caja.
+      void (async () => {
+        try {
+          await enqueueVenta({
+            metodo,
+            total,
+            items,
+            // Sello de tenant: esta venta solo la puede subir esta empresa.
+            empresaId,
+            clienteId: esFiado ? clienteSel?.id ?? null : null,
+            clienteNombre: esFiado ? clienteSel?.nombre ?? null : null,
+            // Con desglose, la cola lo envía por `registrar_venta_mixta`, que lo
+            // guarda en `ventas.pagos` y reparte cada monto en su bucket del corte.
+            pagos: pagos ?? null,
+          });
+        } catch (e) {
+          // Sin IndexedDB la venta NO se puede encolar: hay que decirlo fuerte,
+          // porque no se va a subir sola. El carrito ya se vació, así que el
+          // mensaje lleva el total para poder rehacerla.
+          console.error("[POS] No se pudo encolar la venta:", e);
+          setFeedback({
+            tone: "error",
+            msg: `La venta de ${formatCOP(total)} NO se pudo guardar en este equipo (${
+              e instanceof Error ? e.message : "almacenamiento local no disponible"
+            }). Vuelve a cobrarla.`,
+          });
+          return;
+        }
 
         const devices = loadDeviceSettings();
         // El cajón se abre con el mismo trabajo de impresión de la tirilla: el
@@ -1256,65 +1464,14 @@ export default function PosPage() {
         // emitimos por separado para que el cajero no se quede sin cajón.
         const drawerPin = pinCajonPara(metodo, devices.drawer, pagos);
         if (devices.printer.enabled && devices.printer.autoPrint) {
-          // Sin `await`: la venta no se bloquea por la impresora. Un fallo del
-          // canal directo cae en `avisoImpresion`, no en el diálogo del navegador.
+          // Un fallo del canal directo cae en `avisoImpresion`, no en el diálogo
+          // del navegador.
           void imprimirTirilla(recibo, devices.printer, drawerPin);
         } else if (drawerPin != null) {
           void openCashDrawer(drawerPin, devices.printer);
         }
 
-        const detallePagos = (pagos ?? [])
-          .map((p) => `${p.metodo} ${formatCOP(p.monto)}`)
-          .join(" + ");
-        const okMsg = esFiado
-          ? `Fiado a ${nombreFiado}: ${formatCOP(total)} cargado a su cuenta.`
-          : esMixto
-            ? `Venta cobrada en ${formatCOP(total)} fraccionado: ${detallePagos}.${
-                efectivo && efectivo.devuelto > 0
-                  ? ` Devuelto ${formatCOP(efectivo.devuelto)}.`
-                  : ""
-              }`
-            : efectivo
-              ? `Venta cobrada con Efectivo: ${formatCOP(total)} · Devuelto ${formatCOP(efectivo.devuelto)}.`
-              : `Venta cobrada con ${metodo}: ${formatCOP(total)}.`;
-
-        setCarrito([]);
-        // Soltamos el cliente tras fiar para no cargarle sin querer la próxima venta.
-        if (esFiado) setClienteSel(null);
-        inputRef.current?.focus();
-
-        // 3) Sincronizar si hay red. Con conexión, el corte se refresca vía el
-        //    callback `onSynced` de useOffline; sin ella, la tarjeta "Vendido
-        //    hoy" suma los pendientes (ver render).
-        if (online) {
-          const r = await sincronizar();
-          // ÉXITO REAL, y solo entonces mensaje verde: estando EN LÍNEA la venta se
-          // subió de verdad si —y solo si— la sincronización confirmó progreso
-          // (`enviadas > 0`), vació la cola (`restantes === 0`) y no hubo rechazos
-          // (`conError === 0`). Cualquier otro desenlace en línea significa que la
-          // persistencia final NO se completó (RPC interceptada/silenciada, gate de
-          // sesión que salió temprano, corte de red o rechazo del servidor): en ese
-          // caso mostramos ERROR VISIBLE con el motivo real, en vez de un mensaje
-          // tranquilizador que haga creer que se guardó cuando no fue así.
-          const subidaConfirmada = !!r && r.conError === 0 && r.enviadas > 0 && r.restantes === 0;
-          if (subidaConfirmada) {
-            setFeedback({ tone: "ok", msg: okMsg });
-            // Refrescamos el saldo del cliente en el selector tras cargar el fiado,
-            // para que un segundo fiado al mismo cliente muestre su deuda al día.
-            if (esFiado) {
-              fetchClientes().then(({ clientes }) => {
-                if (clientes.length > 0) setClientes(clientes);
-              });
-            }
-          } else {
-            setFeedback({
-              tone: "error",
-              msg:
-                r?.mensaje ??
-                `La venta quedó guardada localmente pero NO se subió al servidor (${formatCOP(total)}). Revisa tu conexión y tu sesión, y pulsa Sincronizar.`,
-            });
-          }
-        } else {
+        if (!online) {
           await refresh();
           setFeedback({
             tone: "ok",
@@ -1322,18 +1479,43 @@ export default function PosPage() {
               ? `Fiado a ${nombreFiado} guardado SIN conexión (${formatCOP(total)}). Se cargará a su cuenta al volver la red.`
               : `Venta guardada SIN conexión (${formatCOP(total)}). Se sincronizará al volver la red.`,
           });
+          return;
         }
-      } catch (e) {
-        console.error("[POS] No se pudo encolar la venta:", e);
-        setFeedback({ tone: "error", msg: "No se pudo guardar la venta localmente. Intenta de nuevo." });
-      } finally {
-        setCobrando(false);
-      }
+
+        const r = await sincronizar();
+        // ÉXITO REAL, y solo entonces el mensaje verde definitivo: estando EN
+        // LÍNEA la venta se subió de verdad si —y solo si— la sincronización
+        // confirmó progreso (`enviadas > 0`), vació la cola (`restantes === 0`) y
+        // no hubo rechazos (`conError === 0`). Cualquier otro desenlace en línea
+        // significa que la persistencia final NO se completó (RPC interceptada,
+        // gate de sesión que salió temprano, corte de red o rechazo del
+        // servidor): en ese caso mostramos ERROR VISIBLE con el motivo real, en
+        // vez de un mensaje tranquilizador que haga creer que se guardó.
+        const subidaConfirmada = !!r && r.conError === 0 && r.enviadas > 0 && r.restantes === 0;
+        if (subidaConfirmada) {
+          setFeedback({ tone: "ok", msg: okMsg });
+          // Refrescamos el saldo del cliente en el selector tras cargar el fiado,
+          // para que un segundo fiado al mismo cliente muestre su deuda al día.
+          if (esFiado) {
+            void fetchClientes().then(({ clientes }) => {
+              if (clientes.length > 0) setClientes(clientes);
+            });
+          }
+        } else {
+          setFeedback({
+            tone: "error",
+            msg:
+              r?.mensaje ??
+              `La venta quedó guardada localmente pero NO se subió al servidor (${formatCOP(total)}). Revisa tu conexión y tu sesión, y pulsa Sincronizar.`,
+          });
+        }
+      })();
     },
     [
       carrito,
       total,
       businessName,
+      empresaId,
       online,
       sincronizar,
       refresh,
@@ -1346,12 +1528,12 @@ export default function PosPage() {
   // handlers sin argumentos y no tenga que conocer el tipo del método.
   const cobrarMetodo = useCallback(
     (m: MetodoCaja) => {
-      void cobrar(m);
+      cobrar(m);
     },
     [cobrar],
   );
   const cobrarFiado = useCallback(() => {
-    void cobrar("Fiado");
+    cobrar("Fiado");
   }, [cobrar]);
 
   // ── Cobro en efectivo (modal con cálculo de cambio) ──────────────────────────
@@ -1392,7 +1574,7 @@ export default function PosPage() {
     setRecibido("");
     // El banner queda anclado con el detalle del pago hasta la siguiente venta.
     setDevuelto({ ...pago, total });
-    void cobrar("Efectivo", pago);
+    cobrar("Efectivo", pago);
   }, [cobrando, puedeCobrarEfectivo, montoRecibido, total, cobrar]);
 
   // ── Cobro fraccionado / mixto (desglose por medio de pago) ──────────────────
@@ -1477,10 +1659,10 @@ export default function PosPage() {
 
     if (!fraccionado) {
       const unico = desglose[0];
-      void cobrar(unico.metodo, unico.metodo === "Efectivo" ? efectivo : undefined);
+      cobrar(unico.metodo, unico.metodo === "Efectivo" ? efectivo : undefined);
       return;
     }
-    void cobrar(METODO_MIXTO, efectivo, desglose);
+    cobrar(METODO_MIXTO, efectivo, desglose);
   }, [
     cobrando,
     puedeCobrarMixto,
@@ -1508,8 +1690,10 @@ export default function PosPage() {
       // la empresa). Confirmamos contra la sesión VIVA: si `mi_empresa()` resuelve
       // un empresa_id real, el rechazo fue un falso positivo y NO debemos asustar
       // al cajero con "hay que reparar tu cuenta"; basta con reintentar.
-      const empresaId = await getEmpresaIdActiva();
-      if (empresaId) {
+      // Nombre distinto del estado `empresaId` a propósito: aquí interesa lo que
+      // responde la sesión VIVA ahora mismo, no el tenant con el que abrió la caja.
+      const empresaViva = await getEmpresaIdActiva();
+      if (empresaViva) {
         setFeedback({
           tone: "error",
           msg: `No se pudieron subir las ventas por un problema temporal de sesión. Quedan ${r.restantes} en la cola; pulsa Sincronizar de nuevo.`,
@@ -1783,6 +1967,7 @@ export default function PosPage() {
               <div className="min-w-0 flex-1">
                 <BarcodeScanner
                   ref={inputRef}
+                  empresaId={empresaId}
                   onScan={agregar}
                   onNotFound={onCodigoNoEncontrado}
                   onError={onErrorEscaner}
@@ -1801,6 +1986,49 @@ export default function PosPage() {
                     <circle cx="12" cy="13" r="4" />
                   </svg>
                 </button>
+              )}
+            </div>
+
+            {/* ── Buscar por nombre ──
+                Para el producto a granel o el que llega sin etiqueta legible.
+                Lee del MISMO índice en RAM que el escáner: cero red, cero
+                IndexedDB. 150 ms de debounce y 15 filas como tope. */}
+            <div className="relative mt-3">
+              <input
+                id="buscar-producto"
+                value={busqueda}
+                onChange={(e) => alEscribirBusqueda(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") limpiarBusqueda();
+                }}
+                autoComplete="off"
+                placeholder="¿Sin código? Busca por nombre…"
+                aria-label="Buscar producto por nombre"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+              />
+              {termino.length >= 2 && (
+                <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950">
+                  {resultados.length === 0 ? (
+                    <p className="px-3 py-3 text-sm text-zinc-500">
+                      Sin coincidencias en el catálogo.
+                    </p>
+                  ) : (
+                    <>
+                      {resultados.map((p) => (
+                        <FilaResultado
+                          key={p.id}
+                          producto={p}
+                          onAgregar={agregarDesdeBusqueda}
+                        />
+                      ))}
+                      {resultados.length === MAX_RESULTADOS && (
+                        <p className="px-3 py-2 text-[11px] text-zinc-600">
+                          Se muestran los primeros {MAX_RESULTADOS}. Afina el término.
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
               )}
             </div>
 

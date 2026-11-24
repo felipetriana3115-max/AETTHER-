@@ -72,6 +72,19 @@ export type VentaOutbox = {
   /** UUID generado en el cliente; único e inmutable por venta. */
   clientUuid: string;
   /**
+   * Empresa (tenant) que cobró la venta, sellada en el momento del cobro.
+   *
+   * IndexedDB sobrevive al logout: sin este sello, una venta que el cajero A
+   * dejó pendiente sin red se subiría bajo la sesión del cajero B si B inicia
+   * sesión en el mismo equipo —y entraría en el inventario y el corte de OTRA
+   * empresa—. `syncOutbox` solo drena las filas de la empresa activa.
+   *
+   * `null` en las filas encoladas antes de que existiera el sello: se siguen
+   * drenando (son del único tenant que ha usado ese equipo) para no perder
+   * ventas ya cobradas.
+   */
+  empresaId?: string | null;
+  /**
    * Método de pago. Además de los de caja ('Efectivo'/'Nequi/Daviplata'/'Bold'),
    * puede ser 'Fiado': venta a crédito que se carga al saldo de un cliente y NO
    * entra al corte de caja como efectivo (ver registrar_venta_fiado).
@@ -108,22 +121,48 @@ export type VentaOutbox = {
 };
 
 /**
+ * Par clave/valor para metadatos del espejo. Hoy solo guarda una cosa: a qué
+ * empresa pertenece el catálogo cacheado.
+ */
+export type MetaLocal = { clave: string; valor: string | null };
+
+/** Clave del sello de tenant dentro de `meta`. */
+export const META_TENANT = "tenant";
+
+/**
  * Base de datos local del POS. Un único esquema, versionado por Dexie.
  *
  * Índices:
  *  - productos: `codigo_barras` para el lookup del scanner sin conexión.
  *  - outbox: `estado` para drenar solo las pendientes; `clientUuid` único como
  *    red de seguridad contra doble-encolado del mismo cobro.
+ *  - meta: clave/valor suelto; guarda el `empresa_id` dueño del espejo.
+ *
+ * SELLO DE TENANT (v2). IndexedDB NO se purga en el logout —`purgeDashboardCache`
+ * solo barre localStorage/sessionStorage—, así que el espejo del cajero anterior
+ * seguía en el disco del equipo. Mientras la única vía de lectura fuera online
+ * daba igual (RLS mandaba), pero el arranque SIN RED levanta el catálogo desde
+ * aquí: sin sello, el siguiente usuario del mismo equipo habría escaneado contra
+ * el inventario del tenant anterior. Con el sello, un espejo ajeno no se usa:
+ * se borra (ver `cargarCatalogoEnRAM` en catalog.ts).
  */
 class PosOfflineDB extends Dexie {
   productos!: Table<ProductoLocal, string | number>;
   outbox!: Table<VentaOutbox, number>;
+  meta!: Table<MetaLocal, string>;
 
   constructor() {
     super("aether-pos-offline");
     this.version(1).stores({
       productos: "id, codigo_barras",
       outbox: "++localId, &clientUuid, estado, createdAt",
+    });
+    // v2 añade `meta`. Las tablas existentes se repiten sin cambios, como exige
+    // Dexie; los datos ya guardados sobreviven a la migración.
+    this.version(2).stores({
+      productos: "id, codigo_barras",
+      outbox: "++localId, &clientUuid, estado, createdAt",
+      meta: "clave",
     });
   }
 }

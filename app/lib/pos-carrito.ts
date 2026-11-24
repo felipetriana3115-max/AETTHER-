@@ -211,6 +211,69 @@ export function saveEstadoCaja(estado: EstadoCaja): void {
   }
 }
 
+// ── Guardado diferido ───────────────────────────────────────────────────────
+
+/**
+ * Espera antes de volcar el estado a `sessionStorage` (ms).
+ *
+ * `JSON.stringify` del carrito + las cuentas en espera no es gratis, y antes se
+ * ejecutaba SÍNCRONAMENTE en cada tecla de cantidad y cada unidad sumada: en un
+ * equipo lento con 12 cuentas aparcadas eso son decenas de ms de bloqueo por
+ * pulsación, justo en el gesto más repetido de la caja. Agrupando las ráfagas en
+ * un solo volcado el coste desaparece del camino crítico sin perder la red de
+ * seguridad: lo que se protege es la navegación/recarga, no el milisegundo.
+ */
+const GUARDADO_MS = 500;
+
+let temporizador: ReturnType<typeof setTimeout> | null = null;
+let pendiente: EstadoCaja | null = null;
+let oyentesInstalados = false;
+
+/** Vuelca ya mismo lo que haya pendiente (al ocultar/cerrar la pestaña). */
+export function flushEstadoCaja(): void {
+  if (temporizador !== null) {
+    clearTimeout(temporizador);
+    temporizador = null;
+  }
+  if (pendiente === null) return;
+  const estado = pendiente;
+  pendiente = null;
+  saveEstadoCaja(estado);
+}
+
+/**
+ * Instala UNA vez los oyentes que fuerzan el volcado antes de que la pestaña
+ * desaparezca. `pagehide` + `visibilitychange` son los dos eventos fiables para
+ * esto (`beforeunload` no se dispara en móvil al cambiar de app).
+ */
+function instalarOyentes(): void {
+  if (oyentesInstalados || typeof window === "undefined") return;
+  oyentesInstalados = true;
+  window.addEventListener("pagehide", flushEstadoCaja);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushEstadoCaja();
+  });
+}
+
+/**
+ * Programa el espejado del estado de caja FUERA del camino crítico. Guarda solo
+ * la última foto de la ráfaga; si el navegador tiene `requestIdleCallback`, el
+ * `stringify` se hace además en un hueco libre del hilo principal.
+ */
+export function programarGuardadoCaja(estado: EstadoCaja): void {
+  if (typeof window === "undefined") return;
+  instalarOyentes();
+  pendiente = estado;
+  if (temporizador !== null) clearTimeout(temporizador);
+  temporizador = setTimeout(() => {
+    temporizador = null;
+    const idle = (window as Window & { requestIdleCallback?: (cb: () => void) => number })
+      .requestIdleCallback;
+    if (idle) idle(flushEstadoCaja);
+    else flushEstadoCaja();
+  }, GUARDADO_MS);
+}
+
 /** Etiqueta por defecto del próximo ticket en espera ("Cuenta 3"). */
 export function etiquetaPorDefecto(enEspera: readonly CarritoEnEspera[]): string {
   return `Cuenta ${enEspera.length + 1}`;

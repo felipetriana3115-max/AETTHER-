@@ -12,6 +12,7 @@
 
 import { createBrowserClient } from "@supabase/ssr";
 import { type SupabaseClient } from "@supabase/supabase-js";
+import { limpiarCatalogoRAM } from "./offline/catalogo-ram";
 
 /**
  * Cliente Supabase (browser), inicializado de forma **perezosa**.
@@ -165,6 +166,11 @@ export function clearSession(): void {
   }
   // Invalida la empresa resuelta en memoria para el filtrado de consultas.
   empresaActivaCache = null;
+  // Tira también el catálogo que el POS mantiene en RAM: es el único dato del
+  // tenant que no vive en localStorage/sessionStorage y que `purgeDashboardCache`
+  // no alcanza. Sin esto, el siguiente usuario del mismo navegador podría
+  // escanear contra el inventario del anterior.
+  limpiarCatalogoRAM();
   // Cierra también la sesión de Supabase. Sin esto, `supabase.auth.getUser()`
   // seguiría devolviendo el usuario anterior (y su empresa) hasta el próximo
   // login, y el provider recargaría datos del tenant que se acaba de cerrar.
@@ -416,9 +422,16 @@ let empresaActivaCache: { userId: string; empresaId: string | null } | null = nu
  * deben devolver vacío/0 — nunca datos de otra empresa.
  */
 export async function getEmpresaIdActiva(): Promise<string | null> {
+  // `getSession()` y NO `getUser()`: `getUser()` hace un round-trip HTTP a
+  // /auth/v1/user en CADA llamada (cientos de ms con mala conexión, y un fallo
+  // duro sin red), y además no es lo que autentica la petición — supabase-js
+  // firma cada query con el `access_token` de `getSession()`, que se lee del
+  // storage local y solo se refresca si caducó. La autoridad sobre la empresa
+  // sigue siendo el servidor: `mi_empresa()` (SECURITY DEFINER) + RLS.
   const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    data: { session },
+  } = await supabase.auth.getSession();
+  const user = session?.user;
   if (!user) {
     empresaActivaCache = null;
     return null;

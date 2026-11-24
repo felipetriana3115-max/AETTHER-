@@ -279,3 +279,27 @@ body {
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/*
+ * Vista de caja (el <body> lleva `.pos-caja` mientras /dashboard/pos está
+ * montado; ver el efecto homónimo en app/dashboard/pos/page.tsx).
+ *
+ * En una all-in-one de gama baja —GPU integrada vieja, 2–4 GB de RAM— lo que se
+ * siente como "el POS va lento" no suele ser el JS, sino la composición: cada
+ * `transition-*` de Tailwind deja una propiedad animable en decenas de nodos
+ * (las 12 tarjetas, cada línea del carrito, cada tecla del teclado numérico), y
+ * `backdrop-blur` obliga a releer el framebuffer en cada frame. Con una caja
+ * llena y alguien pulsando +/- eso son repintados continuos.
+ *
+ * Aquí se apagan las dos cosas SOLO en caja: los estados hover/active siguen
+ * existiendo, simplemente son instantáneos (que además es lo que se quiere en
+ * una pantalla táctil). Las animaciones de verdad —el ↻ girando mientras
+ * sincroniza— no se tocan: comunican estado.
+ */
+.pos-caja *,
+.pos-caja *::before,
+.pos-caja *::after {
+  transition-property: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

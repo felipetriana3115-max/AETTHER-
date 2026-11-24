@@ -12,7 +12,7 @@
  * es seguro reintentar tras una respuesta perdida.
  */
 
-import { supabase } from "../auth";
+import { supabase, getEmpresaIdActiva } from "../auth";
 import { METODO_MIXTO, type PagoDesglose } from "../pagos";
 import { getDB, type ItemVenta, type VentaOutbox } from "./db";
 import { isOnline } from "./catalog";
@@ -37,6 +37,8 @@ export type NuevaVenta = {
   metodo: string;
   total: number;
   items: ItemVenta[];
+  /** Empresa que cobra. Sella la fila para que no la suba otro tenant. */
+  empresaId?: string | null;
   /** Solo para ventas fiadas: cliente al que se carga el crédito. */
   clienteId?: string | null;
   clienteNombre?: string | null;
@@ -55,6 +57,7 @@ export async function enqueueVenta(v: NuevaVenta): Promise<VentaOutbox> {
   const db = getDB();
   const registro: VentaOutbox = {
     clientUuid: nuevoUuid(),
+    empresaId: v.empresaId ?? null,
     metodo: v.metodo,
     total: v.total,
     items: v.items,
@@ -83,18 +86,38 @@ export async function enqueueVenta(v: NuevaVenta): Promise<VentaOutbox> {
   return { ...registro, localId };
 }
 
-/** Ventas aún no confirmadas por el servidor (pendientes o con error previo). */
+/**
+ * ¿Esta fila la puede subir la empresa activa? Sí cuando el sello coincide, y
+ * también cuando la fila es anterior al sello (`null`): esas son de la única
+ * empresa que ha usado el equipo y perderlas sería peor que el riesgo que
+ * cubren. Las filas de OTRO tenant se quedan donde están, nunca se suben.
+ */
+function esDeLaEmpresa(v: VentaOutbox, empresaId: string | null): boolean {
+  // Empresa activa aún sin resolver (arranque en frío): NO se oculta nada. Un
+  // contador que marca 0 por un parpadeo es exactamente el falso "todo
+  // sincronizado" que no queremos; y subir no se intenta sin sesión, que el
+  // gate de `syncOutbox` corta antes.
+  if (empresaId == null) return true;
+  return v.empresaId == null || v.empresaId === empresaId;
+}
+
+/**
+ * Ventas aún no confirmadas por el servidor (pendientes o con error previo) de
+ * la empresa activa.
+ */
 export async function getPendientes(): Promise<VentaOutbox[]> {
   const db = getDB();
   if (!db) return [];
-  return db.outbox.where("estado").anyOf("pendiente", "error").sortBy("localId");
+  const todas = await db.outbox.where("estado").anyOf("pendiente", "error").sortBy("localId");
+  const empresaId = await getEmpresaIdActiva();
+  return todas.filter((v) => esDeLaEmpresa(v, empresaId));
 }
 
 /** Nº de ventas pendientes de sincronizar (pendientes + con error). */
 export async function contarPendientes(): Promise<number> {
   const db = getDB();
   if (!db) return 0;
-  return db.outbox.where("estado").anyOf("pendiente", "error").count();
+  return (await getPendientes()).length;
 }
 
 /**
@@ -190,7 +213,11 @@ export async function syncOutbox(): Promise<ResultadoSync> {
       return res;
     }
 
-    const pendientes = await db.outbox.where("estado").anyOf("pendiente", "error").sortBy("localId");
+    // Solo las de la empresa activa: una venta encolada por otro tenant en este
+    // mismo equipo NO se sube bajo esta sesión (entraría en su corte y su stock).
+    const empresaActiva = await getEmpresaIdActiva();
+    const todas = await db.outbox.where("estado").anyOf("pendiente", "error").sortBy("localId");
+    const pendientes = todas.filter((v) => esDeLaEmpresa(v, empresaActiva));
     for (const v of pendientes) {
       const enviado = await enviarUna(v);
       if (enviado.ok) {
