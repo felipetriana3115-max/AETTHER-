@@ -28,6 +28,7 @@ import {
   METRICAS_VACIAS,
   type MetricasRentabilidad,
 } from "../lib/resumen";
+import { refrescarCatalogoLocal } from "../lib/offline/catalog";
 import {
   DEFAULT_BUSINESS_NAME,
   fetchBusinessName,
@@ -417,6 +418,11 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     const productos = await fetchProductosEmpresa();
     setInventory(productos);
     setImported((prev) => prev || productos.length > 0);
+
+    // El catálogo cambió en bloque: rehacemos el índice en RAM y el espejo de
+    // Dexie. Sin esto, una caja ya abierta sigue con la foto del arranque y las
+    // referencias recién importadas dan "Código no encontrado" al escanearlas.
+    void refrescarCatalogoLocal().catch(() => {});
 
     // Las métricas de rentabilidad dependen del inventario (valor a costo y
     // rotación), así que se refrescan con la misma verdad del servidor.

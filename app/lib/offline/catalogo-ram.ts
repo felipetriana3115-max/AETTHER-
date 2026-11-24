@@ -209,6 +209,64 @@ export function ajustarStockRAM(
   notificar();
 }
 
+/**
+ * Inserta o reemplaza UN producto en el índice sin reconstruirlo.
+ *
+ * Lo usa el fallback en línea del escaneo: si un código no estaba en RAM (por
+ * ejemplo porque se dio de alta en otro dispositivo después de abrir la caja) y
+ * el servidor sí lo tiene, entra aquí y el siguiente escaneo vuelve a ser O(1).
+ *
+ * Si el producto cambió de código de barras, la clave vieja se retira: dejarla
+ * apuntando a la fila haría que un código ya liberado siguiera resolviendo.
+ */
+export function upsertProductoRAM(
+  empresaId: string | null | undefined,
+  producto: ProductoLocal,
+): void {
+  if (!catalogoRAMListo(empresaId)) return;
+
+  const codigo = normalizarCodigoBarras(producto.codigo_barras);
+  const previo = porId.get(producto.id);
+  const codigoPrevio = previo ? normalizarCodigoBarras(previo.codigo_barras) : null;
+  if (codigoPrevio && codigoPrevio !== codigo) porCodigo.delete(codigoPrevio);
+
+  porId.set(producto.id, producto);
+  if (codigo) porCodigo.set(codigo, producto);
+
+  const entrada: EntradaBusqueda = {
+    clave: normalizarTexto(`${producto.nombre} ${codigo ?? ""}`),
+    producto,
+  };
+  // Recorrido lineal solo en esta ruta excepcional (un escaneo suelto), nunca
+  // en el camino rápido.
+  const i = previo ? indice.findIndex((e) => e.producto.id === previo.id) : -1;
+  if (i >= 0) indice[i] = entrada;
+  else indice.push(entrada);
+  notificar();
+}
+
+/**
+ * Saca un producto del índice por id y/o por código (archivado desde
+ * Inventario). Sin esto el POS sigue ofreciendo en RAM una referencia que ya no
+ * existe en el servidor hasta el próximo arranque de la caja.
+ */
+export function olvidarProductoRAM(ref: { id?: string | number; codigo?: string | null }): void {
+  if (tenantRAM === null) return;
+  const codigo = normalizarCodigoBarras(ref.codigo);
+  const objetivo = (ref.id != null ? porId.get(ref.id) : undefined) ?? (codigo ? porCodigo.get(codigo) : undefined);
+  if (codigo) porCodigo.delete(codigo);
+  if (!objetivo) {
+    if (codigo) notificar();
+    return;
+  }
+  porId.delete(objetivo.id);
+  const suCodigo = normalizarCodigoBarras(objetivo.codigo_barras);
+  if (suCodigo) porCodigo.delete(suCodigo);
+  const i = indice.findIndex((e) => e.producto.id === objetivo.id);
+  if (i >= 0) indice.splice(i, 1);
+  notificar();
+}
+
 /** Primeros N productos del índice (grid de "frecuentes" sin tocar disco). */
 export function primerosRAM(empresaId: string | null | undefined, limite = 12): ProductoLocal[] {
   if (!catalogoRAMListo(empresaId)) return [];

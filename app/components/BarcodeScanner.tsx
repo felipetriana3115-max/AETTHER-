@@ -9,8 +9,9 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { findByBarcode } from "../lib/offline/catalog";
+import { findByBarcode, isOnline } from "../lib/offline/catalog";
 import { buscarCodigoRAM } from "../lib/offline/catalogo-ram";
+import { normalizarCodigoBarras } from "../lib/codigo-barras";
 import type { ProductoLocal } from "../lib/offline/db";
 
 /**
@@ -27,9 +28,10 @@ import type { ProductoLocal } from "../lib/offline/db";
  * cero red, cero IndexedDB, cero `await`. Entre el pitido del lector y la línea
  * en el carrito no hay ni un tick de E/S.
  *
- * RUTA LENTA (solo mientras el índice aún no está): se cae a `findByBarcode`
- * (app/lib/offline/catalog), que consulta Supabase con red y el espejo de Dexie
- * sin ella. Es el único camino asíncrono que queda.
+ * RUTA LENTA (índice aún sin cargar, o código ausente de él al pulsar Enter con
+ * red): se cae a `findByBarcode` (app/lib/offline/catalog), que consulta
+ * Supabase con red y el espejo de Dexie sin ella, y siembra el acierto en RAM.
+ * Es el único camino asíncrono que queda, y no se toma mientras se teclea.
  *
  * AISLAMIENTO: el índice en RAM está llaveado por `empresaId` y `buscarCodigoRAM`
  * exige ese mismo id (se purga si no coincide); online manda RLS. El prop
@@ -153,21 +155,37 @@ function BarcodeScanner(
    */
   const buscar = useCallback(
     (valorCrudo: string, reportarNoEncontrado: boolean, devolverFoco = true) => {
-      const valor = valorCrudo.trim();
+      // MISMA normalización que usa el índice en RAM y que se grabó en la fila
+      // (`normalizarCodigoBarras`): `trim()` a secas deja pasar los invisibles
+      // (ancho cero, BOM) que mete un lector mal configurado o un pegado desde
+      // Excel, y entonces el `Map.get` falla por un carácter que nadie ve.
+      const valor = normalizarCodigoBarras(valorCrudo);
       if (!valor || buscandoRef.current) return;
       if (!reportarNoEncontrado && valor === ultimoRef.current) return;
       ultimoRef.current = valor;
 
       // `undefined` = no hay índice para este tenant todavía → camino lento.
       const enRam = buscarCodigoRAM(empresaId, valor);
-      if (enRam !== undefined) {
-        if (enRam) {
-          entregar(enRam);
-          // Solo se reenfoca tras un acierto: en el debounce "al escribir" un
-          // focus() incondicional le arrebataría el cursor al cajero que acaba
-          // de tocar la cantidad de una línea del carrito.
-          if (devolverFoco) inputRef.current?.focus();
-        } else if (reportarNoEncontrado) {
+      if (enRam) {
+        entregar(enRam);
+        // Solo se reenfoca tras un acierto: en el debounce "al escribir" un
+        // focus() incondicional le arrebataría el cursor al cajero que acaba
+        // de tocar la cantidad de una línea del carrito.
+        if (devolverFoco) inputRef.current?.focus();
+        return;
+      }
+
+      // `null` = el índice está cargado y ese código NO está en él. Antes eso
+      // era un "no encontrado" definitivo; ahora, si el escaneo va en serio
+      // (Enter o cámara) y hay red, se le pregunta al servidor: el producto
+      // puede haberse dado de alta después de abrir la caja, o en otro equipo.
+      // El acierto se siembra en RAM y en Dexie desde `findByBarcode`, así que
+      // el siguiente escaneo del mismo código vuelve a ser O(1).
+      //
+      // Mientras se TECLEA no se consulta nada: un código a medias no merece un
+      // viaje a la red.
+      if (enRam === null && !(reportarNoEncontrado && isOnline())) {
+        if (reportarNoEncontrado) {
           onNotFound?.(valor);
           if (devolverFoco) inputRef.current?.focus();
         }

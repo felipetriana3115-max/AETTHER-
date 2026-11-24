@@ -19,7 +19,12 @@
 import { supabase, getEmpresaIdActiva } from "../auth";
 import { normalizarCodigoBarras } from "../codigo-barras";
 import { getDB, META_TENANT, type ProductoLocal } from "./db";
-import { ajustarStockRAM, cargarCatalogoRAM } from "./catalogo-ram";
+import {
+  ajustarStockRAM,
+  cargarCatalogoRAM,
+  olvidarProductoRAM,
+  upsertProductoRAM,
+} from "./catalogo-ram";
 
 /** ¿Hay conexión de red? En SSR asumimos que sí (no hay `navigator`). */
 export function isOnline(): boolean {
@@ -51,6 +56,20 @@ const SELECT_PRODUCTO =
  */
 const COL_BORRADO = "deleted_at";
 
+/**
+ * Filas por petición al descargar el catálogo.
+ *
+ * PostgREST TRUNCA cada respuesta (1000 filas por defecto, `db-max-rows`) sin
+ * avisar: no hay error, simplemente llegan menos filas. Con un catálogo de
+ * 1300+ referencias eso dejaba ~330 productos FUERA del índice en RAM y del
+ * espejo de Dexie, y el POS respondía "Código no encontrado" para unos
+ * productos que el módulo de Inventario —que sí pagina— sí listaba.
+ *
+ * Por eso aquí se pide por páginas hasta agotar el catálogo, con el mismo
+ * criterio de orden estable que usa /inventario.
+ */
+const PAGINA = 1000;
+
 /** Normaliza una fila de PostgREST (numeric puede llegar como string). */
 function normalizar(row: Record<string, unknown>): ProductoLocal {
   return {
@@ -81,19 +100,34 @@ export async function cacheCatalogo(): Promise<number> {
   const empresaId = await getEmpresaIdActiva();
   if (!empresaId) return -1;
 
-  const { data, error } = await supabase
-    .from("productos")
-    .select(SELECT_PRODUCTO)
-    .eq("empresa_id", empresaId)
-    .is(COL_BORRADO, null) // solo catálogo vivo: los archivados no se espejan
-    .order("descripcion", { ascending: true });
+  // Catálogo COMPLETO, por páginas: una sola petición se queda en las primeras
+  // 1000 filas y el resto del inventario sería invisible para el escáner.
+  const productos: ProductoLocal[] = [];
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data, error } = await supabase
+      .from("productos")
+      .select(SELECT_PRODUCTO)
+      .eq("empresa_id", empresaId)
+      .is(COL_BORRADO, null) // solo catálogo vivo: los archivados no se espejan
+      // `id` como desempate: sin él, dos productos con la misma descripción
+      // pueden saltarse o repetirse en el corte entre páginas.
+      .order("descripcion", { ascending: true })
+      .order("id", { ascending: true })
+      .range(desde, desde + PAGINA - 1);
 
-  if (error || !data) {
-    console.warn("[offline] No se pudo cachear el catálogo:", error?.message);
-    return -1;
+    if (error || !data) {
+      console.warn("[offline] No se pudo cachear el catálogo:", error?.message);
+      // Catálogo a medias = peor que no tenerlo: quien llama cae al espejo de
+      // Dexie, que al menos es una foto completa y consistente.
+      return -1;
+    }
+
+    for (const row of data as unknown as Record<string, unknown>[]) {
+      productos.push(normalizar(row));
+    }
+    if (data.length < PAGINA) break; // última página
   }
 
-  const productos = (data as Record<string, unknown>[]).map(normalizar);
   // RAM PRIMERO: el escaneo y la búsqueda del POS quedan operativos en cuanto
   // llega la respuesta, sin esperar a que IndexedDB termine de escribir (que en
   // un disco lento con miles de filas puede tardar cientos de ms).
@@ -205,10 +239,15 @@ export async function findByBarcode(
         // consulta el espejo local, que puede traer una copia previa al archivado
         // (sería el falso "ya existe" que bloqueaba el alta).
         if (!data) {
+          olvidarProductoRAM({ codigo: valor });
           if (db) await db.productos.where("codigo_barras").equals(valor).delete();
           return null;
         }
         const prod = normalizar(data as Record<string, unknown>);
+        // El código existía en el servidor pero no en el índice: lo sembramos en
+        // RAM (y en el espejo) para que el SIGUIENTE escaneo vuelva a ser O(1)
+        // sin tocar la red. El upsert exige el mismo tenant del índice.
+        upsertProductoRAM(empresaId, prod);
         if (db) await db.productos.put(prod); // mantiene el espejo fresco
         return prod;
       }
@@ -235,6 +274,9 @@ export async function olvidarProductoLocal(ref: {
   id?: string | number;
   codigo?: string | null;
 }): Promise<void> {
+  // RAM primero y síncrono: es lo que consulta el escaneo. Si solo se limpiara
+  // Dexie, el POS seguiría ofreciendo el producto archivado hasta recargar.
+  olvidarProductoRAM(ref);
   const db = getDB();
   if (!db) return;
   if (ref.id != null) await db.productos.delete(ref.id);
@@ -253,6 +295,19 @@ export async function olvidarProductoLocal(ref: {
  * se archivó mientras tanto), así que no se toca el espejo.
  */
 export async function purgarArchivadosLocal(): Promise<void> {
+  await refrescarCatalogoLocal();
+}
+
+/**
+ * Vuelve a bajar el catálogo vivo del tenant y rehace el índice en RAM + el
+ * espejo de Dexie. Es el punto de INVALIDACIÓN que debe llamar el módulo de
+ * Inventario tras crear, editar o importar productos: sin él, la caja abierta
+ * sigue trabajando con la foto del arranque y los productos nuevos dan "Código
+ * no encontrado" hasta recargar la página.
+ *
+ * Sin red no se toca nada (no hay verdad nueva con la que reemplazar el espejo).
+ */
+export async function refrescarCatalogoLocal(): Promise<void> {
   if (!isOnline()) return;
   await cacheCatalogo();
 }

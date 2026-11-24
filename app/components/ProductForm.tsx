@@ -10,7 +10,11 @@ import {
   validarImagen,
 } from "../lib/productos";
 import { soportaCamara } from "../lib/barcode-camera";
-import { findByBarcode, purgarArchivadosLocal } from "../lib/offline/catalog";
+import {
+  findByBarcode,
+  purgarArchivadosLocal,
+  refrescarCatalogoLocal,
+} from "../lib/offline/catalog";
 
 /**
  * El lector por cámara arrastra el decodificador ZXing (~300 KB), así que se
@@ -716,9 +720,10 @@ export default function ProductForm({
           return;
         }
 
-        // El catálogo cambió: refrescamos el espejo local para que el POS vea el
-        // alta (o la reactivación) y no quede ninguna fila archivada en Dexie.
-        void purgarArchivadosLocal().catch(() => {});
+        // El catálogo cambió: rehacemos el índice en RAM y el espejo de Dexie
+        // para que una caja ya abierta vea el alta/edición (o la reactivación)
+        // al instante y no quede ninguna fila archivada en local.
+        void refrescarCatalogoLocal().catch(() => {});
 
         onSaved?.(data as Producto);
         setConflicto(null);
