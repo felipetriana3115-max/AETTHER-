@@ -36,6 +36,11 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: 'cover',
+  // Teclado virtual de Android: `resizes-content` encoge el viewport (y con él
+  // el layout) en vez de limitarse a desplazar la ventana visual. En las
+  // terminales POS de gama baja eso evita el reescalado brusco y el layout
+  // thrashing al abrir el teclado sobre un modal de cobro.
+  interactiveWidget: 'resizes-content',
   // El tema lo decide el usuario en Configuración; la app soporta los dos.
   colorScheme: 'light dark',
   themeColor: '#7c3aed',

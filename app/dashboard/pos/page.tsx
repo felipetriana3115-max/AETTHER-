@@ -1,9 +1,11 @@
 "use client";
 
 import {
+  forwardRef,
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -491,7 +493,10 @@ const DockCobro = memo(function DockCobro({
     // `md:left-64` deja libre el ancho del <Sidebar>, que en escritorio ocupa
     // su propia columna. z-30: por debajo de los modales (z-50) y del menú móvil.
     <div className="fixed inset-x-0 bottom-0 z-30 md:left-64">
-      <div className="pb-safe border-t border-violet-500/25 bg-zinc-950/95 px-3 py-2.5 shadow-[0_-12px_32px_rgba(0,0,0,0.65)] backdrop-blur">
+      {/* Fondo OPACO y sin `backdrop-blur`: este dock está fijo sobre contenido
+          que se desplaza, así que el desenfoque se recalculaba en cada frame de
+          scroll — el peor caso posible en una GPU Android de gama baja. */}
+      <div className="pb-safe border-t border-violet-500/25 bg-zinc-950 px-3 py-2.5 shadow-[0_-12px_32px_rgba(0,0,0,0.65)]">
         <div className="mx-auto max-w-5xl">
           <div className="mb-2 flex items-baseline justify-between gap-3">
             <span className="truncate text-xs text-zinc-400">
@@ -549,6 +554,349 @@ const DockCobro = memo(function DockCobro({
   );
 });
 
+/**
+ * Buscador por nombre — ESTADO AISLADO.
+ *
+ * El texto que se teclea vive AQUÍ, no en `PosPage`. Antes cada pulsación
+ * hacía un `setState` en la página entera: en una terminal Android de gama
+ * baja eso es reconciliar el grid, el carrito y el dock en cada letra. Ahora
+ * el padre solo se entera del `termino` ya depurado (150 ms), y entre medias
+ * lo único que se repinta es este input.
+ *
+ * `limpiar()` se expone por ref porque el padre vacía el buscador tras agregar
+ * un producto; hacerlo por prop devolvería el texto al estado del padre y
+ * perderíamos justo lo que vinimos a ganar.
+ */
+type BuscadorNombreHandle = { limpiar: () => void };
+
+const BuscadorNombre = memo(
+  forwardRef(function BuscadorNombre(
+    {
+      resultados,
+      mostrarLista,
+      onTermino,
+      onAgregar,
+    }: {
+      resultados: Producto[];
+      mostrarLista: boolean;
+      onTermino: (termino: string) => void;
+      onAgregar: (p: Producto) => void;
+    },
+    ref: React.Ref<BuscadorNombreHandle>,
+  ) {
+    const [valor, setValor] = useState("");
+    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const limpiar = useCallback(() => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      setValor("");
+      onTermino("");
+    }, [onTermino]);
+
+    useImperativeHandle(ref, () => ({ limpiar }), [limpiar]);
+
+    // Cancela el debounce en vuelo al salir del POS.
+    useEffect(
+      () => () => {
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+      },
+      [],
+    );
+
+    const alEscribir = (v: string) => {
+      setValor(v);
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => onTermino(v.trim()), BUSQUEDA_DEBOUNCE_MS);
+    };
+
+    return (
+      <div className="relative mt-3">
+        <input
+          id="buscar-producto"
+          value={valor}
+          onChange={(e) => alEscribir(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") limpiar();
+          }}
+          autoComplete="off"
+          placeholder="¿Sin código? Busca por nombre…"
+          aria-label="Buscar producto por nombre"
+          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+        />
+        {mostrarLista && (
+          <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950">
+            {resultados.length === 0 ? (
+              <p className="px-3 py-3 text-sm text-zinc-500">
+                Sin coincidencias en el catálogo.
+              </p>
+            ) : (
+              <>
+                {resultados.map((p) => (
+                  <FilaResultado key={p.id} producto={p} onAgregar={onAgregar} />
+                ))}
+                {resultados.length === MAX_RESULTADOS && (
+                  <p className="px-3 py-2 text-[11px] text-zinc-600">
+                    Se muestran los primeros {MAX_RESULTADOS}. Afina el término.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }),
+);
+
+/**
+ * Buscador de factura por folio — también con el texto en estado local, por el
+ * mismo motivo que el de nombre: teclear un número de tirilla no tiene por qué
+ * repintar la caja entera. El padre solo recibe el folio al enviar el formulario.
+ */
+type BuscadorFolioHandle = { limpiar: () => void };
+
+const BuscadorFolio = memo(
+  forwardRef(function BuscadorFolio(
+    {
+      buscando,
+      onBuscar,
+    }: {
+      buscando: boolean;
+      onBuscar: (folio: string) => void;
+    },
+    ref: React.Ref<BuscadorFolioHandle>,
+  ) {
+    const [folio, setFolio] = useState("");
+
+    // El padre vacía el campo cuando la factura se abre con éxito.
+    useImperativeHandle(ref, () => ({ limpiar: () => setFolio("") }), []);
+
+    return (
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onBuscar(folio);
+        }}
+      >
+        <input
+          id="folio-ticket"
+          value={folio}
+          onChange={(e) => setFolio(e.target.value)}
+          inputMode="numeric"
+          autoComplete="off"
+          placeholder="Nº de factura, ej. #00291"
+          className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none focus:ring-1 focus:ring-amber-500"
+        />
+        <button
+          type="submit"
+          disabled={buscando || folio.trim() === ""}
+          title="Abre esa factura para solicitar la devolución de sus ítems"
+          className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 text-sm font-semibold text-amber-200 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          {buscando ? "Buscando…" : "Buscar"}
+        </button>
+      </form>
+    );
+  }),
+);
+
+/**
+ * Grid de productos frecuentes. Memoizar solo las tarjetas no bastaba: el
+ * `.map` seguía ejecutándose y recreando 12 elementos en CADA render del POS
+ * (abrir un modal, un feedback, una tecla del teclado numérico). Con la
+ * sección entera memoizada, abrir el modal de cobro ya no toca este subárbol.
+ */
+const PanelFrecuentes = memo(function PanelFrecuentes({
+  productos,
+  onAgregar,
+}: {
+  productos: Producto[];
+  onAgregar: (p: Producto) => void;
+}) {
+  return (
+    <div className="rounded-xl border border-violet-500/15 bg-zinc-900/50 p-4">
+      <h3 className="mb-3 text-sm font-semibold text-zinc-100">Productos frecuentes</h3>
+      {productos.length === 0 ? (
+        <p className="py-8 text-center text-sm text-zinc-500">
+          No hay productos cargados en el inventario.
+        </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {productos.map((p) => (
+            <TarjetaProducto key={p.id} producto={p} onAgregar={onAgregar} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/**
+ * Listado de líneas del carrito. Mismo razonamiento que `PanelFrecuentes`:
+ * solo se repinta cuando cambian el carrito o la línea seleccionada, nunca al
+ * escribir en un buscador ni al abrir/cerrar un modal.
+ */
+const ListaCarrito = memo(function ListaCarrito({
+  carrito,
+  seleccionado,
+  onSeleccionar,
+  onCambiarQty,
+  onFijarQty,
+  onQuitar,
+}: {
+  carrito: LineaCarrito[];
+  seleccionado: string | number | null;
+  onSeleccionar: (id: string | number) => void;
+  onCambiarQty: (id: string | number, delta: number) => void;
+  onFijarQty: (id: string | number, qty: number) => void;
+  onQuitar: (id: string | number) => void;
+}) {
+  return (
+    <div className="max-h-[40vh] flex-1 divide-y divide-zinc-800/70 overflow-y-auto lg:max-h-[calc(100vh-24rem)]">
+      {carrito.length === 0 ? (
+        <p className="p-8 text-center text-sm text-zinc-500">Agrega productos para iniciar la venta.</p>
+      ) : (
+        carrito.map((l) => (
+          <FilaCarrito
+            key={l.id}
+            linea={l}
+            seleccionada={seleccionado === l.id}
+            onSeleccionar={onSeleccionar}
+            onCambiarQty={onCambiarQty}
+            onFijarQty={onFijarQty}
+            onQuitar={onQuitar}
+          />
+        ))
+      )}
+    </div>
+  );
+});
+
+/** Nombre que se asume cuando el cajero deja el campo vacío y pulsa Agregar. */
+const NOMBRE_COMUN_POR_DEFECTO = "Artículo común";
+
+/**
+ * Modal "Artículo común" (Ctrl+P) — ESTADO AISLADO.
+ *
+ * Nombre y precio viven dentro del modal: teclearlos no dispara un solo render
+ * de `PosPage`, que es lo que hacía que en una terminal lenta cada letra del
+ * precio se sintiera pegada. Los datos solo suben al confirmar.
+ *
+ * El modal se monta al abrirse (`{comunAbierto && …}`), así que los campos ya
+ * empiezan vacíos sin necesidad de limpiarlos a mano, y el autofoco cabe en un
+ * efecto de montaje.
+ */
+const ModalArticuloComun = memo(function ModalArticuloComun({
+  onCerrar,
+  onConfirmar,
+}: {
+  onCerrar: () => void;
+  onConfirmar: (nombre: string, precioTexto: string) => void;
+}) {
+  const [nombre, setNombre] = useState("");
+  const [precio, setPrecio] = useState("");
+  const nombreRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    nombreRef.current?.focus();
+  }, []);
+
+  return (
+    <div
+      // Fondo sólido semitransparente: un `backdrop-blur` obliga a la GPU a
+      // releer y desenfocar todo lo que hay debajo en cada frame, y en las
+      // Android POS de gama baja eso se traduce en que el modal "tarda" en
+      // aparecer. El velo plano cuesta un relleno de color.
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="comun-titulo"
+      onClick={onCerrar}
+    >
+      <div
+        className="w-full max-w-sm rounded-2xl border border-violet-500/25 bg-zinc-900 p-6 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id="comun-titulo" className="text-base font-semibold text-zinc-100">
+          Artículo común
+        </h3>
+        <p className="mt-1 text-xs text-zinc-500">
+          Venta suelta que no está en el inventario. No descuenta stock.
+        </p>
+
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            // Sin nombre no se bloquea el cobro: en mostrador lo que importa es
+            // el importe, y parar la caja por una etiqueta cuesta más que
+            // asumir "Artículo común".
+            onConfirmar(nombre.trim() || NOMBRE_COMUN_POR_DEFECTO, precio);
+          }}
+        >
+          <div>
+            <label htmlFor="comun-nombre" className="mb-1.5 block text-xs font-medium text-zinc-400">
+              Nombre
+            </label>
+            <input
+              id="comun-nombre"
+              ref={nombreRef}
+              value={nombre}
+              onChange={(e) => setNombre(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") onCerrar();
+              }}
+              placeholder={`Ej. Bolsa, servicio, varios… (vacío = ${NOMBRE_COMUN_POR_DEFECTO})`}
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="comun-precio" className="mb-1.5 block text-xs font-medium text-zinc-400">
+              Precio (COP)
+            </label>
+            <input
+              id="comun-precio"
+              // `numeric` + `enterKeyHint` sacan el teclado de cifras de Android
+              // directamente, sin el salto por el alfabético.
+              inputMode="numeric"
+              enterKeyHint="done"
+              value={precio}
+              onChange={(e) => setPrecio(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") onCerrar();
+              }}
+              placeholder="0"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+            />
+          </div>
+
+          <div className="flex gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onCerrar}
+              className="h-12 flex-1 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="h-12 flex-1 rounded-lg bg-gradient-to-r from-violet-500 to-fuchsia-600 text-sm font-semibold text-white shadow-lg shadow-violet-500/30 transition-all active:scale-[0.98]"
+            >
+              Agregar
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+});
+
 export default function PosPage() {
   const { businessName } = useDashboard();
 
@@ -566,12 +914,12 @@ export default function PosPage() {
    * tocar `auth` ni la red en toda la sesión de caja.
    */
   const [empresaId, setEmpresaId] = useState<string | null>(null);
-  // Buscador por nombre: `busqueda` es lo que se ve en el input (inmediato) y
-  // `termino` lo que realmente se consulta, 150 ms después. Los resultados se
-  // DERIVAN de `termino`, no viven en estado: un `setState` menos por tecla.
-  const [busqueda, setBusqueda] = useState("");
+  // Buscador por nombre: aquí solo vive `termino` (lo que realmente se
+  // consulta, 150 ms después de la última tecla). El texto en crudo y su
+  // debounce están dentro de <BuscadorNombre>, para que teclear no repinte la
+  // caja. Los resultados se DERIVAN de `termino`, no viven en estado.
   const [termino, setTermino] = useState("");
-  const debounceBusquedaRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const buscadorRef = useRef<BuscadorNombreHandle>(null);
   const [carrito, setCarrito] = useState<LineaCarrito[]>([]);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [cobrando, setCobrando] = useState(false);
@@ -598,17 +946,18 @@ export default function PosPage() {
   const [abriendoCajon, setAbriendoCajon] = useState(false);
   // Línea seleccionada del carrito (para la tecla Delete). Guarda su `id`.
   const [seleccionado, setSeleccionado] = useState<string | number | null>(null);
-  // Modal "Artículo común": abierto + campos del formulario.
+  // Modal "Artículo común": aquí solo su apertura. Nombre y precio son estado
+  // interno de <ModalArticuloComun> (ver allí el porqué).
   const [comunAbierto, setComunAbierto] = useState(false);
-  const [comunNombre, setComunNombre] = useState("");
-  const [comunPrecio, setComunPrecio] = useState("");
   // Visor de cámara (escaneo desde móvil/tablet, sin lector físico).
   const [camaraAbierta, setCamaraAbierta] = useState(false);
   // ── Devolución desde el mostrador ────────────────────────────────────────
   // Búsqueda de UN ticket por su folio ("#00291") para poder pedir su
   // devolución sin pasar por el historial de Transacciones.
-  const [folioBusqueda, setFolioBusqueda] = useState("");
+  // El folio tecleado vive dentro de <BuscadorFolio>; aquí solo si hay una
+  // consulta en vuelo (y la ref para vaciarlo al abrir la factura).
   const [buscandoTicket, setBuscandoTicket] = useState(false);
+  const folioRef = useRef<BuscadorFolioHandle>(null);
   // Ticket localizado: abre `VentaDetalleModal`. null = sin ticket a la vista.
   const [ticket, setTicket] = useState<TicketEncontrado | null>(null);
   // ── Carritos en espera (hold) ────────────────────────────────────────────
@@ -622,7 +971,6 @@ export default function PosPage() {
   // Panel desplegable con la lista de cuentas aparcadas.
   const [esperaAbierta, setEsperaAbierta] = useState(false);
   const inputRef = useRef<BarcodeScannerHandle>(null);
-  const comunNombreRef = useRef<HTMLInputElement>(null);
   // Contador de ids para los artículos comunes. Negativo y decreciente para no
   // colisionar nunca con los ids reales de `productos` (siempre positivos).
   const comunIdRef = useRef(-1);
@@ -785,29 +1133,13 @@ export default function PosPage() {
     return buscarTextoRAM(empresaId, termino, MAX_RESULTADOS) as Producto[];
   }, [termino, empresaId, versionCatalogo]);
 
-  /** Teclear solo repinta el input; la búsqueda se dispara 150 ms después. */
-  const alEscribirBusqueda = useCallback((valor: string) => {
-    setBusqueda(valor);
-    if (debounceBusquedaRef.current) clearTimeout(debounceBusquedaRef.current);
-    debounceBusquedaRef.current = setTimeout(
-      () => setTermino(valor.trim()),
-      BUSQUEDA_DEBOUNCE_MS,
-    );
-  }, []);
-
+  /**
+   * Vacía el buscador por nombre. El texto ya no es estado de esta página, así
+   * que se lo pedimos al componente (que además cancela su debounce en vuelo).
+   */
   const limpiarBusqueda = useCallback(() => {
-    if (debounceBusquedaRef.current) clearTimeout(debounceBusquedaRef.current);
-    setBusqueda("");
-    setTermino("");
+    buscadorRef.current?.limpiar();
   }, []);
-
-  // Cancela el debounce en vuelo al salir del POS.
-  useEffect(
-    () => () => {
-      if (debounceBusquedaRef.current) clearTimeout(debounceBusquedaRef.current);
-    },
-    [],
-  );
 
   // Carga las ventas del día para la tarjeta "Vendido hoy". Solo si quien cobra
   // es el dueño: al empleado no se le pinta la tarjeta, así que tampoco se
@@ -1140,8 +1472,7 @@ export default function PosPage() {
    * inventario (p. ej. una venta suelta). Se dispara con el botón o con Ctrl+P.
    */
   const agregarArticuloComun = useCallback(() => {
-    setComunNombre("");
-    setComunPrecio("");
+    // Los campos no hace falta limpiarlos: el modal se monta de cero al abrir.
     setComunAbierto(true);
   }, []);
 
@@ -1151,23 +1482,16 @@ export default function PosPage() {
     inputRef.current?.focus();
   }, []);
 
-  // Autofoco en el nombre al abrir el modal.
-  useEffect(() => {
-    if (comunAbierto) comunNombreRef.current?.focus();
-  }, [comunAbierto]);
-
   /**
    * Valida el formulario y crea la línea temporal en el carrito. Usa un id
    * negativo único (`comunIdRef`) para no chocar con productos reales; al cobrar,
    * estas líneas se saltan el descuento de stock (ver `cobrar`).
+   *
+   * El nombre llega ya resuelto desde el modal (con el valor por defecto si el
+   * cajero lo dejó vacío); aquí solo queda exigir un importe real.
    */
-  const confirmarComun = useCallback(() => {
-    const nombre = comunNombre.trim();
-    const precio = Math.round(Number(comunPrecio.replace(/[^\d]/g, "")));
-    if (!nombre) {
-      setFeedback({ tone: "error", msg: "Escribe un nombre para el artículo común." });
-      return;
-    }
+  const confirmarComun = useCallback((nombre: string, precioTexto: string) => {
+    const precio = Math.round(Number(precioTexto.replace(/[^\d]/g, "")));
     if (!Number.isFinite(precio) || precio <= 0) {
       setFeedback({ tone: "error", msg: "El precio debe ser mayor que cero." });
       return;
@@ -1190,7 +1514,7 @@ export default function PosPage() {
     setComunAbierto(false);
     setFeedback({ tone: "ok", msg: `Artículo común agregado: "${nombre}".` });
     inputRef.current?.focus();
-  }, [comunNombre, comunPrecio]);
+  }, []);
 
   // ── Selección + borrado por teclado ──────────────────────────────────────────
 
@@ -1803,22 +2127,32 @@ export default function PosPage() {
    * `buscarVentaPorFolio`). No hay listado, ni paginación, ni totales del día:
    * sin el número impreso en la tirilla no se llega a ninguna venta.
    */
-  const buscarTicket = useCallback(async () => {
+  const buscarTicket = useCallback(async (folio: string) => {
     if (buscandoTicket) return;
     setBuscandoTicket(true);
     setFeedback(null);
     try {
-      const { data, error } = await buscarVentaPorFolio(folioBusqueda);
+      const { data, error } = await buscarVentaPorFolio(folio);
       if (!data) {
         setFeedback({ tone: "error", msg: error ?? "No se encontró esa factura." });
         return;
       }
       setTicket(data);
-      setFolioBusqueda("");
+      // La factura ya está en pantalla: el campo queda listo para el siguiente
+      // folio. El texto vive en el componente, así que se lo pedimos por ref.
+      folioRef.current?.limpiar();
     } finally {
       setBuscandoTicket(false);
     }
-  }, [buscandoTicket, folioBusqueda]);
+  }, [buscandoTicket]);
+
+  /** Adaptador de identidad estable para <BuscadorFolio> (que está memoizado). */
+  const onBuscarFolio = useCallback(
+    (folio: string) => {
+      void buscarTicket(folio);
+    },
+    [buscarTicket],
+  );
 
   /** Cierra la factura y devuelve el foco al escáner (la caja sigue en marcha). */
   const cerrarTicket = useCallback(() => {
@@ -1839,7 +2173,9 @@ export default function PosPage() {
         <div
           role="status"
           aria-live="polite"
-          className="sticky top-16 z-20 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-xl border border-emerald-500/40 bg-emerald-950/90 px-5 py-4 shadow-lg shadow-emerald-900/40 backdrop-blur"
+          /* Opaco y sin blur: es sticky sobre contenido que scrollea (mismo
+             motivo que el dock de cobro). */
+          className="sticky top-16 z-20 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-xl border border-emerald-500/40 bg-emerald-950 px-5 py-4 shadow-lg shadow-emerald-900/40"
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="text-xl" aria-hidden>💵</span>
@@ -1993,44 +2329,13 @@ export default function PosPage() {
                 Para el producto a granel o el que llega sin etiqueta legible.
                 Lee del MISMO índice en RAM que el escáner: cero red, cero
                 IndexedDB. 150 ms de debounce y 15 filas como tope. */}
-            <div className="relative mt-3">
-              <input
-                id="buscar-producto"
-                value={busqueda}
-                onChange={(e) => alEscribirBusqueda(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") limpiarBusqueda();
-                }}
-                autoComplete="off"
-                placeholder="¿Sin código? Busca por nombre…"
-                aria-label="Buscar producto por nombre"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-              />
-              {termino.length >= 2 && (
-                <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950">
-                  {resultados.length === 0 ? (
-                    <p className="px-3 py-3 text-sm text-zinc-500">
-                      Sin coincidencias en el catálogo.
-                    </p>
-                  ) : (
-                    <>
-                      {resultados.map((p) => (
-                        <FilaResultado
-                          key={p.id}
-                          producto={p}
-                          onAgregar={agregarDesdeBusqueda}
-                        />
-                      ))}
-                      {resultados.length === MAX_RESULTADOS && (
-                        <p className="px-3 py-2 text-[11px] text-zinc-600">
-                          Se muestran los primeros {MAX_RESULTADOS}. Afina el término.
-                        </p>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+            <BuscadorNombre
+              ref={buscadorRef}
+              resultados={resultados}
+              mostrarLista={termino.length >= 2}
+              onTermino={setTermino}
+              onAgregar={agregarDesdeBusqueda}
+            />
 
             {/* Artículo común: ítem suelto sin inventario (botón grande táctil). */}
             <button
@@ -2057,35 +2362,11 @@ export default function PosPage() {
             <label htmlFor="folio-ticket" className="mb-1.5 block text-xs font-medium text-zinc-400">
               ¿Devolución? Busca la factura del cliente
             </label>
-            <form
-              className="flex gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void buscarTicket();
-              }}
-            >
-              <input
-                id="folio-ticket"
-                value={folioBusqueda}
-                onChange={(e) => setFolioBusqueda(e.target.value)}
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder="Nº de factura, ej. #00291"
-                className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none focus:ring-1 focus:ring-amber-500"
-              />
-              <button
-                type="submit"
-                disabled={buscandoTicket || folioBusqueda.trim() === ""}
-                title="Abre esa factura para solicitar la devolución de sus ítems"
-                className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 text-sm font-semibold text-amber-200 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="m20 20-3.5-3.5" />
-                </svg>
-                {buscandoTicket ? "Buscando…" : "Buscar"}
-              </button>
-            </form>
+            <BuscadorFolio
+              ref={folioRef}
+              buscando={buscandoTicket}
+              onBuscar={onBuscarFolio}
+            />
             <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
               {esAdministrador
                 ? "Se abre el desglose para elegir ítems y cantidades; puedes aprobar la devolución en el acto."
@@ -2093,21 +2374,8 @@ export default function PosPage() {
             </p>
           </div>
 
-          {/* Grid táctil de productos frecuentes */}
-          <div className="rounded-xl border border-violet-500/15 bg-zinc-900/50 p-4">
-            <h3 className="mb-3 text-sm font-semibold text-zinc-100">Productos frecuentes</h3>
-            {frecuentes.length === 0 ? (
-              <p className="py-8 text-center text-sm text-zinc-500">
-                No hay productos cargados en el inventario.
-              </p>
-            ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-                {frecuentes.map((p) => (
-                  <TarjetaProducto key={p.id} producto={p} onAgregar={agregar} />
-                ))}
-              </div>
-            )}
-          </div>
+          {/* Grid táctil de productos frecuentes (sección memoizada). */}
+          <PanelFrecuentes productos={frecuentes} onAgregar={agregar} />
         </section>
 
         {/* ── Columna derecha: carrito + pago ── */}
@@ -2237,24 +2505,15 @@ export default function PosPage() {
             )}
           </div>
 
-          {/* Líneas del carrito */}
-          <div className="max-h-[40vh] flex-1 divide-y divide-zinc-800/70 overflow-y-auto lg:max-h-[calc(100vh-24rem)]">
-            {carrito.length === 0 ? (
-              <p className="p-8 text-center text-sm text-zinc-500">Agrega productos para iniciar la venta.</p>
-            ) : (
-              carrito.map((l) => (
-                <FilaCarrito
-                  key={l.id}
-                  linea={l}
-                  seleccionada={seleccionado === l.id}
-                  onSeleccionar={seleccionar}
-                  onCambiarQty={cambiarQty}
-                  onFijarQty={fijarQty}
-                  onQuitar={quitar}
-                />
-              ))
-            )}
-          </div>
+          {/* Líneas del carrito (sección memoizada). */}
+          <ListaCarrito
+            carrito={carrito}
+            seleccionado={seleccionado}
+            onSeleccionar={seleccionar}
+            onCambiarQty={cambiarQty}
+            onFijarQty={fijarQty}
+            onQuitar={quitar}
+          />
 
           {/* Cliente de la venta (obligatorio para fiar) */}
           <div className="border-t border-zinc-800 p-4 pb-0">
@@ -2384,83 +2643,7 @@ export default function PosPage() {
 
       {/* ── Modal: Artículo común ── */}
       {comunAbierto && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="comun-titulo"
-          onClick={cerrarComun}
-        >
-          <div
-            className="w-full max-w-sm rounded-2xl border border-violet-500/25 bg-zinc-900 p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 id="comun-titulo" className="text-base font-semibold text-zinc-100">
-              Artículo común
-            </h3>
-            <p className="mt-1 text-xs text-zinc-500">
-              Venta suelta que no está en el inventario. No descuenta stock.
-            </p>
-
-            <form
-              className="mt-4 space-y-4"
-              onSubmit={(e) => {
-                e.preventDefault();
-                confirmarComun();
-              }}
-            >
-              <div>
-                <label htmlFor="comun-nombre" className="mb-1.5 block text-xs font-medium text-zinc-400">
-                  Nombre
-                </label>
-                <input
-                  id="comun-nombre"
-                  ref={comunNombreRef}
-                  value={comunNombre}
-                  onChange={(e) => setComunNombre(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") cerrarComun();
-                  }}
-                  placeholder="Ej. Bolsa, servicio, varios…"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="comun-precio" className="mb-1.5 block text-xs font-medium text-zinc-400">
-                  Precio (COP)
-                </label>
-                <input
-                  id="comun-precio"
-                  inputMode="numeric"
-                  value={comunPrecio}
-                  onChange={(e) => setComunPrecio(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") cerrarComun();
-                  }}
-                  placeholder="0"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-                />
-              </div>
-
-              <div className="flex gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={cerrarComun}
-                  className="h-12 flex-1 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="h-12 flex-1 rounded-lg bg-gradient-to-r from-violet-500 to-fuchsia-600 text-sm font-semibold text-white shadow-lg shadow-violet-500/30 transition-all active:scale-[0.98]"
-                >
-                  Agregar
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <ModalArticuloComun onCerrar={cerrarComun} onConfirmar={confirmarComun} />
       )}
 
       {/* ── Modal: Poner la cuenta en espera ──
@@ -2468,7 +2651,8 @@ export default function PosPage() {
           la gorra"). El carrito no se cobra ni toca inventario: se aparca. */}
       {pausaAbierta && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          /* Velo plano, sin `backdrop-blur`: ver nota en <ModalArticuloComun>. */
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pausa-titulo"
@@ -2534,7 +2718,8 @@ export default function PosPage() {
           (cola local → cajón → tirilla); aquí solo calculamos el devuelto. */}
       {efectivoAbierto && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          /* Velo plano, sin `backdrop-blur`: ver nota en <ModalArticuloComun>. */
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="efectivo-titulo"
@@ -2675,7 +2860,8 @@ export default function PosPage() {
           `ventas.pagos` y el que se imprime en la tirilla. */}
       {mixtoAbierto && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          /* Velo plano, sin `backdrop-blur`: ver nota en <ModalArticuloComun>. */
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="mixto-titulo"
@@ -2849,7 +3035,8 @@ export default function PosPage() {
       {/* ── Modal: Selector de cliente (para fiar / asociar la venta) ── */}
       {selectorAbierto && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          /* Velo plano, sin `backdrop-blur`: ver nota en <ModalArticuloComun>. */
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="cliente-selector-titulo"
