@@ -19,6 +19,7 @@
  */
 
 import { supabase, getEmpresaIdActiva } from "./auth";
+import { rangoDiaNegocio } from "./analitica-ventas";
 import type {
   InventoryItem,
   Sale,
@@ -98,6 +99,9 @@ type ProductoRow = {
  */
 const VENTAS_SELECT_BASE = "id, total, metodo_pago, created_at";
 
+/** Tope de filas por respuesta de PostgREST: hay que paginar por encima de él. */
+const PAGINA_VENTAS = 1000;
+
 /**
  * `cliente_nombre`, `canal` y `estado` son columnas nuevas
  * (`supabase/2026-10-import-masivo-crm-ventas.sql`), igual que `devuelto_total`
@@ -145,6 +149,71 @@ export async function fetchVentasEmpresa(): Promise<Sale[]> {
   }
 
   return ((data ?? []) as VentaRow[]).map(mapVenta);
+}
+
+/**
+ * Ventas de UN día de negocio concreto, consultadas bajo demanda.
+ *
+ * `fetchVentasEmpresa` trae el lote reciente (lo que quepa en una respuesta de
+ * PostgREST) y con 60–90 ventas diarias eso cubre apenas un par de semanas. En
+ * vez de inflar esa carga inicial —que alimenta el dashboard entero y pagarían
+ * todos los módulos—, el buscador por día pide SOLO el día que se está
+ * mirando: una consulta acotada de decenas de filas, no un volcado del
+ * histórico.
+ *
+ * El rango se ancla en `America/Bogota` (`rangoDiaNegocio`, offset −05:00
+ * explícito), así que la jornada coincide exactamente con la del arqueo y la
+ * del resto del sistema.
+ *
+ * DEFENSA EN PROFUNDIDAD, igual que el resto del módulo: la empresa sale de la
+ * sesión viva y se filtra explícitamente además de RLS; sin empresa resuelta no
+ * se consulta.
+ *
+ * Devuelve `null` si la consulta FALLA, para que la UI distinga "ese día no
+ * hubo ventas" de "no se pudo leer" y pueda ofrecer reintentar.
+ */
+export async function fetchVentasDelDia(dia: string): Promise<Sale[] | null> {
+  const empresaId = await getEmpresaIdActiva();
+  if (!empresaId) return []; // sin empresa resuelta no se consulta (aislamiento)
+
+  const { inicio, fin } = rangoDiaNegocio(dia);
+  const filas: VentaRow[] = [];
+  // Mismo patrón defensivo que `fetchVentasEmpresa`: si las columnas nuevas no
+  // existen todavía (42703), se reintenta con el select base.
+  let hayColumnasNuevas = true;
+
+  // Un día de mostrador no llega a las 1000 filas, pero un día de un histórico
+  // importado sí puede: se pagina para no devolver un total MENOR que el real
+  // (PostgREST trunca en silencio, sin error).
+  for (let desde = 0; ; desde += PAGINA_VENTAS) {
+    const consulta = (columnas: string) =>
+      supabase
+        .from("ventas")
+        .select(columnas)
+        .eq("empresa_id", empresaId)
+        .gte("created_at", inicio)
+        .lte("created_at", fin)
+        // Orden total y estable: sin él la paginación podría repetir u omitir.
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(desde, desde + PAGINA_VENTAS - 1);
+
+    const primera = await consulta(hayColumnasNuevas ? VENTAS_SELECT_COMPLETO : VENTAS_SELECT_BASE);
+    const debeReintentar = hayColumnasNuevas && primera.error?.code === "42703";
+    if (debeReintentar) hayColumnasNuevas = false;
+    const { data, error } = debeReintentar ? await consulta(VENTAS_SELECT_BASE) : primera;
+
+    if (error) {
+      console.warn(`[resumen] No se pudieron leer las ventas del ${dia}:`, error.message);
+      return null;
+    }
+
+    const pagina = (data ?? []) as unknown as VentaRow[];
+    filas.push(...pagina);
+    if (pagina.length < PAGINA_VENTAS) break;
+  }
+
+  return filas.map(mapVenta);
 }
 
 /**

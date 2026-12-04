@@ -5,9 +5,11 @@ import PageShell from "../components/PageShell";
 import MetricCard from "../components/MetricCard";
 import EmptyState from "../components/EmptyState";
 import DevolucionesPendientes from "../components/DevolucionesPendientes";
+import MonthlyRevenueChart from "../components/MonthlyRevenueChart";
+import BuscadorVentasDia from "../components/BuscadorVentasDia";
 import { useDashboard } from "../components/DashboardProvider";
 import VentaDetalleModal, { type AccionVenta } from "../components/VentaDetalleModal";
-import { axisScale, formatCompactCOP, formatCOP, type Sale, type SaleStatus } from "../lib/data-model";
+import { formatCOP, type Sale, type SaleStatus } from "../lib/data-model";
 import { useRolSesion } from "../lib/useRol";
 
 const statusStyles: Record<SaleStatus, string> = {
@@ -88,12 +90,6 @@ export default function VentasPage() {
       paidSales.length
     : 0;
 
-  // Escala del eje calculada dinámicamente a partir de los datos vivos.
-  const { top: MAX, ticks: TICKS } = axisScale(
-    Math.max(0, ...monthlyRevenue.map((m) => m.amount)),
-    4,
-  );
-
   return (
     <PageShell title="Ventas" subtitle={`${businessName} · Rendimiento comercial del año`}>
       {recentSales.length === 0 ? (
@@ -145,67 +141,23 @@ export default function VentasPage() {
           />
         </section>
 
-        {/* Gráfico financiero */}
-        <section className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6">
-          <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-violet-600/10 blur-3xl" />
-          <div className="relative mb-6 flex items-start justify-between">
-            <div>
-              <h3 className="text-sm font-medium text-zinc-400">Ingresos mensuales</h3>
-              <p className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">{formatCOP(total)}</p>
-            </div>
+        {/* Gráfico financiero interactivo: el cursor (o el teclado) descubre la
+            cifra exacta de cada mes y el clic fija su detalle. */}
+        <MonthlyRevenueChart
+          sales={recentSales}
+          titulo="Ingresos mensuales"
+          variante="destacada"
+          insignia={
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-400 ring-1 ring-inset ring-emerald-500/20">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               +18.3% interanual
             </span>
-          </div>
+          }
+        />
 
-          <div className="relative flex gap-3">
-            {/* Eje Y */}
-            <div className="flex h-64 flex-col justify-between py-0 text-right text-[10px] tabular-nums text-zinc-600" aria-hidden>
-              {TICKS.map((t) => (
-                <span key={t}>{formatCompactCOP(t)}</span>
-              ))}
-            </div>
-
-            {/* Área de trazado */}
-            <div className="min-w-0 flex-1">
-              <div className="relative h-64">
-                <div className="absolute inset-0 flex flex-col justify-between">
-                  {TICKS.map((t) => (
-                    <div key={t} className="h-px w-full bg-zinc-800" />
-                  ))}
-                </div>
-
-                <div className="relative flex h-full items-end justify-between gap-1.5 sm:gap-3">
-                  {monthlyRevenue.map((d) => {
-                    const pct = Math.round((d.amount / MAX) * 100);
-                    return (
-                      <div key={d.month} className="group flex h-full flex-1 items-end justify-center">
-                        <div
-                          className="relative w-full max-w-[34px] rounded-t bg-gradient-to-t from-violet-600 to-fuchsia-500 shadow-[0_0_18px_-4px_rgba(139,92,246,0.7)] transition-all group-hover:from-violet-500 group-hover:to-fuchsia-400"
-                          style={{ height: `${pct}%` }}
-                        >
-                          <div className="pointer-events-none absolute -top-10 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100 opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
-                            {formatCOP(d.amount)}
-                            <span className="block text-center text-[10px] font-normal text-zinc-400">{d.month}</span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="mt-2 flex justify-between gap-1.5 sm:gap-3">
-                {monthlyRevenue.map((d) => (
-                  <span key={d.month} className="flex-1 text-center text-[11px] text-zinc-500">
-                    {d.month}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
+        {/* Buscador por día: el detalle fino que el gráfico mensual no da
+            (cuánto entró un día concreto y con qué medio lo pagaron). */}
+        <BuscadorVentasDia sales={recentSales} />
 
         {/* Bandeja de devoluciones: el admin aprueba o rechaza aquí; el
             empleado solo consulta en qué quedó lo que pidió. La sección se
