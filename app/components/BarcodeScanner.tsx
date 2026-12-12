@@ -1,5 +1,6 @@
 "use client";
 
+import { Search } from "lucide-react";
 import {
   forwardRef,
   useCallback,
@@ -239,7 +240,9 @@ function BarcodeScanner(
 
   return (
     <div className="relative">
-      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-lg">🔍</span>
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500">
+        <Search className="h-5 w-5" aria-hidden />
+      </span>
       <input
         ref={inputRef}
         autoFocus={autoFocus}

@@ -1,5 +1,6 @@
 "use client";
 
+import { AlertTriangle, CheckCircle2, LockOpen, Lock, ArrowUp, ArrowDown, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import PageShell from "../components/PageShell";
 import DevolucionesPendientes from "../components/DevolucionesPendientes";
@@ -286,7 +287,11 @@ export default function CajaPage() {
               : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
           }`}
         >
-          <span className="text-base">{feedback.tone === "error" ? "⚠️" : "✅"}</span>
+          {feedback.tone === "error" ? (
+            <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden />
+          ) : (
+            <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden />
+          )}
           {feedback.msg}
         </div>
       )}
@@ -298,7 +303,8 @@ export default function CajaPage() {
           role="alert"
           className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm font-medium text-red-300"
         >
-          ⚠️ Tu sesión no tiene una empresa asociada, así que no se puede operar la caja.
+          <AlertTriangle className="mr-1.5 inline-block h-4 w-4 align-[-3px]" aria-hidden />
+          Tu sesión no tiene una empresa asociada, así que no se puede operar la caja.
           Cierra sesión y vuelve a entrar; si persiste, avisa al administrador.
         </div>
       )}
@@ -318,7 +324,9 @@ export default function CajaPage() {
         // ── Fase 1: apertura de caja ──────────────────────────────────────────
         <section className="mx-auto max-w-md rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6">
           <div className="mb-1 flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-violet-500/15 text-lg">🔓</span>
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+              <LockOpen className="h-5 w-5" aria-hidden />
+            </span>
             <h2 className="text-base font-semibold text-zinc-100">Abrir caja</h2>
           </div>
           <p className="mb-5 text-xs text-zinc-500">
@@ -494,7 +502,13 @@ export default function CajaPage() {
                                     : "bg-amber-500/15 text-amber-300"
                               }`}
                             >
-                              {esIngreso ? "↑" : automatico ? "↺" : "↓"}
+                              {esIngreso ? (
+                                <ArrowUp className="h-4 w-4" aria-hidden />
+                              ) : automatico ? (
+                                <RotateCcw className="h-4 w-4" aria-hidden />
+                              ) : (
+                                <ArrowDown className="h-4 w-4" aria-hidden />
+                              )}
                             </span>
                             <div className="min-w-0">
                               <p className="truncate text-sm text-zinc-200">
@@ -540,7 +554,9 @@ export default function CajaPage() {
           {/* Columna derecha: cierre ciego */}
           <section className="flex h-fit flex-col rounded-xl border border-fuchsia-500/20 bg-zinc-900/50 p-6">
             <div className="mb-1 flex items-center gap-2.5">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-fuchsia-500/15 text-lg">🔒</span>
+              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-fuchsia-500/15 text-fuchsia-300">
+                <Lock className="h-5 w-5" aria-hidden />
+              </span>
               <h2 className="text-base font-semibold text-zinc-100">Cierre ciego (Reporte Z)</h2>
             </div>
             <p className="mb-5 text-xs text-zinc-500">
@@ -738,7 +754,8 @@ function ResultadoCierre({
           role="alert"
           className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-200"
         >
-          ⚠️ Se registraron {movimientosTrasCierre} movimiento(s) de efectivo después de procesar
+          <AlertTriangle className="mr-1.5 inline-block h-4 w-4 align-[-3px]" aria-hidden />
+          Se registraron {movimientosTrasCierre} movimiento(s) de efectivo después de procesar
           este cierre (por ejemplo, una devolución aprobada). Ya están en la caja del día, pero el
           desglose de arriba es el del momento del cierre: reabre y recuenta para que el Reporte Z
           vuelva a cuadrar.

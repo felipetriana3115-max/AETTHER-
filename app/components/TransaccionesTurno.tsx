@@ -1,5 +1,6 @@
 "use client";
 
+import { Receipt, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { formatCOP } from "../lib/data-model";
 import { useRolSesion } from "../lib/useRol";
@@ -122,8 +123,8 @@ export default function TransaccionesTurno({ onDevuelta }: Props) {
         className="flex w-full items-center justify-between gap-3 p-6 text-left"
       >
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-lg">
-            🧾
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+            <Receipt className="h-5 w-5" aria-hidden />
           </span>
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-zinc-100">Transacciones del turno</h2>
@@ -172,9 +173,10 @@ export default function TransaccionesTurno({ onDevuelta }: Props) {
               type="button"
               onClick={() => void recargar()}
               title="Volver a leer las facturas del turno"
-              className="shrink-0 rounded-lg border border-zinc-700 px-3 py-2.5 text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-800"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2.5 text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-800"
             >
-              ↻ Actualizar
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+              Actualizar
             </button>
           </div>
 

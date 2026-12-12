@@ -1,5 +1,6 @@
 "use client";
 
+import { X, CheckCircle2, Flashlight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -177,7 +178,7 @@ export default function CameraScanner({
           aria-label="Cerrar el escáner"
           className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-700 text-lg text-zinc-300 transition-colors hover:bg-zinc-800"
         >
-          ✕
+          <X className="h-5 w-5" aria-hidden />
         </button>
       </header>
 
@@ -222,8 +223,9 @@ export default function CameraScanner({
 
         {/* Confirmación del último código leído. */}
         {ultimo && (
-          <p className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-emerald-500/20 px-4 py-1.5 font-mono text-sm text-emerald-200">
-            ✓ {ultimo}
+          <p className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-emerald-500/20 px-4 py-1.5 font-mono text-sm text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden />
+            {ultimo}
           </p>
         )}
       </div>
@@ -257,13 +259,14 @@ export default function CameraScanner({
               type="button"
               onClick={alternarLinterna}
               aria-pressed={linternaEncendida}
-              className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
                 linternaEncendida
                   ? "border-amber-400/60 bg-amber-400/15 text-amber-200"
                   : "border-zinc-700 text-zinc-300 hover:bg-zinc-800"
               }`}
             >
-              🔦 Linterna
+              <Flashlight className="h-4 w-4" aria-hidden />
+              Linterna
             </button>
           )}
 

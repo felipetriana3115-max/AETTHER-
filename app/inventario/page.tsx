@@ -1,5 +1,6 @@
 "use client";
 
+import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import PageShell from "../components/PageShell";
@@ -289,7 +290,9 @@ export default function InventarioPage() {
           USB, que teclea) y cámara (botón 📷, solo si el navegador puede abrirla). */}
       <div className="mb-4 flex gap-2">
         <div className="relative min-w-0 flex-1">
-          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-lg">🔍</span>
+          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500">
+            <Search className="h-5 w-5" aria-hidden />
+          </span>
           <input
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
@@ -303,7 +306,7 @@ export default function InventarioPage() {
               aria-label="Limpiar la búsqueda"
               className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
             >
-              ✕
+              <X className="h-4 w-4" aria-hidden />
             </button>
           )}
         </div>

@@ -47,23 +47,23 @@ export function generateDailySummary(
   const shown = lowStock.slice(0, 3).map((i) => i.name).join(", ");
   const inventoryLine =
     inventory.length === 0
-      ? "ℹ️ Sin inventario cargado."
+      ? "Sin inventario cargado."
       : lowStock.length === 0
-        ? "✅ Inventario sin alertas de stock."
-        : `⚠️ *${lowStock.length}* producto(s) en stock bajo: ${shown}${lowStock.length > 3 ? "…" : ""}`;
+        ? "Inventario sin alertas de stock."
+        : `*${lowStock.length}* producto(s) en stock bajo: ${shown}${lowStock.length > 3 ? "…" : ""}`;
 
   return [
-    `*📊 Resumen diario · ${businessName}*`,
+    `*Resumen diario · ${businessName}*`,
     "",
-    "*🧾 Ventas del día*",
+    "*Ventas del día*",
     `• Total: *${formatCOP(totalSales)}*`,
     `• Transacciones: ${orderCount}`,
     `• Ticket promedio: ${formatCOP(avgTicket)}`,
     "",
-    "*💳 Método predominante*",
+    "*Método predominante*",
     `• ${methodLine}`,
     "",
-    "*📦 Inventario*",
+    "*Inventario*",
     `• ${inventoryLine}`,
     "",
     "_Reporte automático generado por Aether ERP._",

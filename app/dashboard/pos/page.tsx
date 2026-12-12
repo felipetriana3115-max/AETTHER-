@@ -1,5 +1,6 @@
 "use client";
 
+import { Trash2, ArrowLeftRight, Banknote, AlertTriangle, CheckCircle2, Printer, X, RefreshCw, Plus, CircleDollarSign, User, Delete } from "lucide-react";
 import {
   forwardRef,
   memo,
@@ -452,7 +453,7 @@ const FilaCarrito = memo(function FilaCarrito({
           className="ml-1 flex h-10 w-10 items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/10 hover:text-red-400"
           aria-label="Eliminar del carrito"
         >
-          🗑
+          <Trash2 className="h-5 w-5" aria-hidden />
         </button>
       </div>
     </div>
@@ -531,7 +532,7 @@ const DockCobro = memo(function DockCobro({
               title="Cobrar esta venta con varios medios de pago a la vez"
               className="flex h-16 items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-violet-500/50 bg-violet-500/10 px-3 text-center text-sm font-semibold text-violet-200 transition-all hover:bg-violet-500/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <span aria-hidden>⇄</span> Fraccionado
+              <ArrowLeftRight className="h-4 w-4" aria-hidden /> Fraccionado
             </button>
 
             {/* Fiado (venta a crédito): carga el total al saldo del cliente. */}
@@ -2178,7 +2179,7 @@ export default function PosPage() {
           className="sticky top-16 z-20 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-xl border border-emerald-500/40 bg-emerald-950 px-5 py-4 shadow-lg shadow-emerald-900/40"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="text-xl" aria-hidden>💵</span>
+            <Banknote className="h-6 w-6 shrink-0 text-emerald-300" aria-hidden />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-emerald-200">
                 {devuelto.mixto
@@ -2219,7 +2220,11 @@ export default function PosPage() {
               : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
           }`}
         >
-          <span className="text-base">{feedback.tone === "error" ? "⚠️" : "✅"}</span>
+          {feedback.tone === "error" ? (
+            <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden />
+          ) : (
+            <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden />
+          )}
           {feedback.msg}
         </div>
       )}
@@ -2232,7 +2237,7 @@ export default function PosPage() {
           role="alert"
           className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm font-medium text-amber-200"
         >
-          <span className="text-base" aria-hidden>🖨️</span>
+          <Printer className="h-5 w-5 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1">
             La venta se registró, pero la tirilla no salió. {avisoImpresion.msg}
           </span>
@@ -2252,7 +2257,7 @@ export default function PosPage() {
             aria-label="Descartar aviso de impresión"
             className="rounded-lg px-2 py-1 text-xs text-amber-300/70 transition-colors hover:bg-amber-500/10 hover:text-amber-100"
           >
-            ✕
+            <X className="h-4 w-4" aria-hidden />
           </button>
         </div>
       )}
@@ -2284,7 +2289,7 @@ export default function PosPage() {
           disabled={!online || sincronizando || pendientes === 0}
           className="inline-flex items-center gap-2 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold text-violet-200 transition-colors hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <span className={sincronizando ? "animate-spin" : ""}>↻</span>
+          <RefreshCw className={`h-4 w-4 ${sincronizando ? "animate-spin" : ""}`} aria-hidden />
           {sincronizando ? "Sincronizando…" : `Sincronizar${pendientes > 0 ? ` (${pendientes})` : ""}`}
         </button>
       </div>
@@ -2343,7 +2348,7 @@ export default function PosPage() {
               onClick={agregarArticuloComun}
               className="mt-3 flex h-16 w-full items-center justify-center gap-2 rounded-lg border border-violet-500/40 bg-violet-500/10 text-base font-semibold text-violet-200 transition-all hover:bg-violet-500/20 active:scale-[0.99]"
             >
-              <span className="text-xl">➕</span>
+              <Plus className="h-5 w-5" aria-hidden />
               Artículo común
               <kbd className="ml-1 rounded border border-violet-400/30 bg-violet-950/60 px-1.5 py-0.5 text-xs font-normal text-violet-300">
                 Ctrl+P
@@ -2387,7 +2392,9 @@ export default function PosPage() {
           {esAdministrador && (
             <div className="flex items-center justify-between gap-3 rounded-t-xl border-b border-emerald-500/20 bg-gradient-to-r from-emerald-500/10 to-transparent p-4">
               <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 text-lg">💰</span>
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
+                  <CircleDollarSign className="h-5 w-5" aria-hidden />
+                </span>
                 <div>
                   <p className="text-[11px] font-medium uppercase tracking-wide text-emerald-400/80">Vendido hoy</p>
                   <p className="text-xs text-zinc-500">
@@ -2496,7 +2503,7 @@ export default function PosPage() {
                         title="Descartar esta cuenta en espera"
                         className="shrink-0 rounded-lg px-1.5 py-1.5 text-xs text-zinc-600 transition-colors hover:bg-red-500/10 hover:text-red-400"
                       >
-                        ✕
+                        <X className="h-4 w-4" aria-hidden />
                       </button>
                     </li>
                   );
@@ -2519,8 +2526,8 @@ export default function PosPage() {
           <div className="border-t border-zinc-800 p-4 pb-0">
             <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
               <div className="flex min-w-0 items-center gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-base">
-                  👤
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+                  <User className="h-4 w-4" aria-hidden />
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">Cliente</p>
@@ -2805,9 +2812,9 @@ export default function PosPage() {
                 onDoubleClick={() => teclearMonto("clear")}
                 aria-label="Borrar último dígito"
                 title="Borrar (doble toque: limpiar)"
-                className="h-14 rounded-lg border border-zinc-800 bg-zinc-950 text-xl text-zinc-300 transition-colors hover:bg-red-500/10 hover:text-red-400 active:scale-95"
+                className="flex h-14 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-xl text-zinc-300 transition-colors hover:bg-red-500/10 hover:text-red-400 active:scale-95"
               >
-                ⌫
+                <Delete className="h-5 w-5" aria-hidden />
               </button>
             </div>
 

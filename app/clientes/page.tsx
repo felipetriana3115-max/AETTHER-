@@ -1,5 +1,6 @@
 "use client";
 
+import { Search, CheckCircle2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import PageShell from "../components/PageShell";
 import MetricCard from "../components/MetricCard";
@@ -187,7 +188,9 @@ export default function ClientesPage() {
 
           {/* Buscador */}
           <div className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-lg">🔍</span>
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500">
+              <Search className="h-5 w-5" aria-hidden />
+            </span>
             <input
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
@@ -254,7 +257,8 @@ export default function ClientesPage() {
                             </div>
                           ) : (
                             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 ring-1 ring-inset ring-emerald-500/20">
-                              ✓ Al día
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
+                              Al día
                             </span>
                           )}
                         </td>

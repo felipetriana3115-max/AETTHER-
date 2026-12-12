@@ -1,5 +1,6 @@
 "use client";
 
+import { Camera, ImageIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import { supabase, getEmpresaIdActiva } from "../lib/auth";
@@ -804,7 +805,7 @@ export default function ProductForm({
                   aria-label="Escanear el código de barras con la cámara"
                   className="flex w-11 shrink-0 items-center justify-center rounded-lg border border-violet-500/40 bg-violet-500/10 text-lg text-violet-300 transition-colors hover:bg-violet-500/20 active:scale-[0.97]"
                 >
-                  📷
+                  <Camera className="h-5 w-5" aria-hidden />
                 </button>
               )}
             </div>
@@ -1022,7 +1023,7 @@ export default function ProductForm({
               />
             ) : (
               <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-lg border border-dashed border-zinc-800 bg-zinc-950 text-2xl text-zinc-600">
-                🖼️
+                <ImageIcon className="h-7 w-7" aria-hidden />
               </div>
             )}
             <div className="min-w-0 flex-1">
