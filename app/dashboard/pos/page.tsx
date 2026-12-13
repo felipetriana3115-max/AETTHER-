@@ -12,6 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useHotkeys } from "react-hotkeys-hook";
@@ -302,18 +303,31 @@ const TarjetaProducto = memo(function TarjetaProducto({
 const FilaResultado = memo(function FilaResultado({
   producto,
   onAgregar,
+  indice,
+  activo = false,
 }: {
   producto: Producto;
   onAgregar: (p: Producto) => void;
+  /** Posición en la lista (para llevarla a la vista al navegar con flechas). */
+  indice?: number;
+  /** Resaltada por la navegación con flechas del teclado físico. */
+  activo?: boolean;
 }) {
   const agotado = producto.stock_actual <= 0;
   return (
     <button
       type="button"
+      data-idx={indice}
+      // No roba el foco al input: en PC se sigue tecleando tras clicar una fila.
+      onPointerDown={(e) => e.preventDefault()}
       onClick={() => onAgregar(producto)}
       disabled={agotado}
-      className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left ${
-        agotado ? "cursor-not-allowed opacity-50" : "hover:bg-violet-500/10"
+      className={`flex min-h-12 w-full touch-manipulation items-center justify-between gap-3 rounded-lg px-3 py-3 text-left ${
+        agotado
+          ? "cursor-not-allowed opacity-50"
+          : activo
+            ? "bg-violet-500/15 ring-1 ring-violet-500/50"
+            : "hover:bg-violet-500/10 active:bg-violet-500/15"
       }`}
     >
       <span className="min-w-0 flex-1 truncate text-sm text-zinc-100">{producto.nombre}</span>
@@ -559,20 +573,36 @@ const BuscadorNombre = memo(
     ref: React.Ref<BuscadorNombreHandle>,
   ) {
     const [valor, setValor] = useState("");
-    // QWERTY propio visible al abrir; "Listo" lo esconde para ver resultados y
-    // tocar el campo lo vuelve a mostrar.
-    const [tecladoVisible, setTecladoVisible] = useState(true);
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Último término entregado al padre: dice si `resultados` ya refleja `valor`.
+    const enviadoRef = useRef("");
+    // Enter pulsado con el debounce aún en vuelo: se resuelve en cuanto llegan
+    // los resultados del término recién enviado.
+    const enterPendienteRef = useRef(false);
+    const listaRef = useRef<HTMLDivElement>(null);
+    // Fila resaltada con las flechas. Va atada a la lista en la que se eligió:
+    // si los resultados cambian, el resaltado se descarta sin un setState extra.
+    const [sel, setSel] = useState<{ lista: Producto[]; i: number }>({ lista: resultados, i: -1 });
+    const activo = sel.lista === resultados ? sel.i : -1;
+
+    const enviar = useCallback(
+      (t: string) => {
+        enviadoRef.current = t;
+        onTermino(t);
+      },
+      [onTermino],
+    );
 
     const limpiar = useCallback(() => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      enterPendienteRef.current = false;
       setValor("");
-      onTermino("");
-    }, [onTermino]);
+      enviar("");
+    }, [enviar]);
 
     useImperativeHandle(ref, () => ({ limpiar }), [limpiar]);
 
-    // Cancela el debounce en vuelo al salir del POS.
+    // Cancela el debounce en vuelo al cerrar el buscador o salir del POS.
     useEffect(
       () => () => {
         if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -580,72 +610,189 @@ const BuscadorNombre = memo(
       [],
     );
 
+    // Con el panel a pantalla completa, la página de abajo no debe desplazarse
+    // (en iOS/Android el gesto "atravesaría" el overlay).
+    useEffect(() => {
+      const previo = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+      return () => {
+        document.body.style.overflow = previo;
+      };
+    }, []);
+
     const alEscribir = (v: string) => {
       setValor(v);
       if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => onTermino(v.trim()), BUSQUEDA_DEBOUNCE_MS);
+      debounceRef.current = setTimeout(() => enviar(v.trim()), BUSQUEDA_DEBOUNCE_MS);
     };
 
-    return (
-      <div className="relative mt-3">
-        <div className="flex gap-2">
-          <input
-            id="buscar-producto"
-            // `inputMode="none"`: Android NO saca su teclado; se escribe con el
-            // QWERTY propio de abajo. En PC el foco (autoFocus) deja teclear
-            // normal con el teclado físico.
-            autoFocus
-            inputMode="none"
-            value={valor}
-            onChange={(e) => alEscribir(e.target.value)}
-            onClick={() => setTecladoVisible(true)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") onCerrar();
-            }}
-            autoComplete="off"
-            placeholder="¿Sin código? Busca por nombre…"
-            aria-label="Buscar producto por nombre"
-            className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-          />
-          <button
-            type="button"
-            onClick={onCerrar}
-            aria-label="Cerrar la búsqueda por texto"
-            className="flex w-12 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-zinc-800 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <X className="h-5 w-5" aria-hidden />
-          </button>
-        </div>
-        {mostrarLista && (
-          <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950">
-            {resultados.length === 0 ? (
-              <p className="px-3 py-3 text-sm text-zinc-500">
-                Sin coincidencias en el catálogo.
-              </p>
-            ) : (
-              <>
-                {resultados.map((p) => (
-                  <FilaResultado key={p.id} producto={p} onAgregar={onAgregar} />
-                ))}
-                {resultados.length === MAX_RESULTADOS && (
-                  <p className="px-3 py-2 text-[11px] text-zinc-600">
-                    Se muestran los primeros {MAX_RESULTADOS}. Afina el término.
-                  </p>
-                )}
-              </>
-            )}
+    /** Agrega la fila `i` si está disponible; si no, la primera con stock. */
+    const elegir = useCallback(
+      (lista: Producto[], i: number) => {
+        const p =
+          i >= 0 && lista[i] && lista[i].stock_actual > 0
+            ? lista[i]
+            : lista.find((x) => x.stock_actual > 0);
+        if (p) onAgregar(p);
+      },
+      [onAgregar],
+    );
+
+    /** Enter / "Listo": agrega la fila resaltada o el primer resultado disponible. */
+    const confirmar = () => {
+      const t = valor.trim();
+      if (t !== enviadoRef.current) {
+        // El debounce aún no entregó este término: se adelanta y se espera
+        // a los resultados para no agregar algo de la búsqueda anterior.
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        enterPendienteRef.current = true;
+        enviar(t);
+        return;
+      }
+      elegir(resultados, activo);
+    };
+
+    useEffect(() => {
+      if (!enterPendienteRef.current) return;
+      enterPendienteRef.current = false;
+      elegir(resultados, -1);
+    }, [resultados, elegir]);
+
+    /** Flechas del teclado físico: mueve el resaltado y lo mantiene a la vista. */
+    const mover = (delta: 1 | -1) => {
+      const n = resultados.length;
+      if (!mostrarLista || n === 0) return;
+      const i = activo < 0 ? (delta === 1 ? 0 : n - 1) : (activo + delta + n) % n;
+      setSel({ lista: resultados, i });
+      requestAnimationFrame(() => {
+        listaRef.current
+          ?.querySelector(`[data-idx="${i}"]`)
+          ?.scrollIntoView({ block: "nearest" });
+      });
+    };
+
+    // Mensaje de la zona central cuando no hay filas que pintar. Ocupa el MISMO
+    // hueco que la lista, así que nada cambia de alto al empezar a teclear.
+    const aviso =
+      valor.trim() === ""
+        ? "Escribe para buscar productos…"
+        : !mostrarLista
+          ? "Escribe al menos 2 letras…"
+          : resultados.length === 0
+            ? "Sin coincidencias en el catálogo."
+            : null;
+
+    /*
+     * Panel a pantalla completa en 3 zonas de alto FIJO (h-dvh):
+     *   arriba  (shrink-0)          → campo + cerrar
+     *   centro  (flex-1, min-h-0)   → resultados con scroll propio
+     *   abajo   (shrink-0)          → QWERTY anclado a la base
+     * El centro absorbe cualquier cambio de contenido, así que el teclado no
+     * se mueve ni un píxel mientras se escribe. Se monta en <body> por portal
+     * para que ningún ancestro con transform/blur rompa el `fixed`.
+     */
+    return createPortal(
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Buscar producto por nombre"
+        className="fixed inset-0 z-50 flex h-dvh flex-col bg-zinc-950 text-zinc-100"
+      >
+        {/* ── Zona superior ── */}
+        <div className="shrink-0 border-b border-zinc-800 bg-zinc-900 px-3 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
+          <div className="mx-auto flex w-full max-w-3xl gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-zinc-500"
+                aria-hidden
+              />
+              <input
+                id="buscar-producto"
+                // `inputMode="none"`: Android NO saca su teclado; se escribe con
+                // el QWERTY propio de abajo. En PC el foco (autoFocus) deja
+                // teclear normal con el teclado físico.
+                autoFocus
+                inputMode="none"
+                value={valor}
+                onChange={(e) => alEscribir(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    onCerrar();
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    confirmar();
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    mover(1);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    mover(-1);
+                  }
+                }}
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="search"
+                placeholder="¿Sin código? Busca por nombre…"
+                aria-label="Buscar producto por nombre"
+                className="h-12 w-full rounded-lg border border-zinc-800 bg-zinc-950 pl-10 pr-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={onCerrar}
+              aria-label="Cerrar la búsqueda por texto"
+              className="flex h-12 w-14 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 active:scale-95"
+            >
+              <X className="h-7 w-7" aria-hidden />
+            </button>
           </div>
-        )}
-        {tecladoVisible && (
+        </div>
+
+        {/* ── Zona central: resultados con scroll interno ── */}
+        <div
+          ref={listaRef}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2"
+        >
+          {aviso !== null ? (
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-zinc-500">
+              {aviso}
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-3xl space-y-1">
+              {resultados.map((p, i) => (
+                <FilaResultado
+                  key={p.id}
+                  producto={p}
+                  onAgregar={onAgregar}
+                  indice={i}
+                  activo={i === activo}
+                />
+              ))}
+              {resultados.length === MAX_RESULTADOS && (
+                <p className="px-3 py-2 text-[11px] text-zinc-600">
+                  Se muestran los primeros {MAX_RESULTADOS}. Afina el término.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ── Zona inferior: QWERTY anclado (respeta la barra del sistema) ── */}
+        <div className="shrink-0 border-t border-zinc-800 bg-zinc-900 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
           <TouchQwertyKeyboard
             value={valor}
             onChange={alEscribir}
-            onClose={() => setTecladoVisible(false)}
+            // "Listo" (o Enter fuera del input): con texto, agrega el primer
+            // resultado disponible; con el campo vacío, cierra el panel.
+            onClose={() => (valor.trim() === "" ? onCerrar() : confirmar())}
             onEscape={onCerrar}
-            className="mt-2"
+            className="mx-auto w-full max-w-3xl"
           />
-        )}
-      </div>
+        </div>
+      </div>,
+      document.body,
     );
   }),
 );
@@ -2806,7 +2953,20 @@ export default function PosPage() {
                 Para el producto a granel o el que llega sin etiqueta legible.
                 Lee del MISMO índice en RAM que el escáner: cero red, cero
                 IndexedDB. 150 ms de debounce y 15 filas como tope. */}
-            {busquedaTextoAbierta ? (
+            {/* El botón se queda siempre en su sitio (el panel se abre encima
+                como overlay fijo), así el layout de la caja no cambia al abrir
+                ni al cerrar la búsqueda. */}
+            <button
+              type="button"
+              onClick={() => setBusquedaTextoAbierta(true)}
+              aria-haspopup="dialog"
+              aria-expanded={busquedaTextoAbierta}
+              className="mt-2 inline-flex touch-manipulation items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden />
+              Buscar por texto
+            </button>
+            {busquedaTextoAbierta && (
               <BuscadorNombre
                 ref={buscadorRef}
                 resultados={resultados}
@@ -2815,15 +2975,6 @@ export default function PosPage() {
                 onAgregar={agregarDesdeBusqueda}
                 onCerrar={cerrarBusquedaTexto}
               />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setBusquedaTextoAbierta(true)}
-                className="mt-2 inline-flex touch-manipulation items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
-              >
-                <Search className="h-3.5 w-3.5" aria-hidden />
-                Buscar por texto
-              </button>
             )}
 
             {/* Artículo común: ítem suelto sin inventario (botón grande táctil). */}
