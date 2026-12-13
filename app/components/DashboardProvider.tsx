@@ -25,10 +25,11 @@ import {
   upsertProductosImportados,
   importarClientes,
   importarVentas,
+  agregarStockProducto,
   METRICAS_VACIAS,
   type MetricasRentabilidad,
 } from "../lib/resumen";
-import { refrescarCatalogoLocal } from "../lib/offline/catalog";
+import { descontarStockLocal, refrescarCatalogoLocal } from "../lib/offline/catalog";
 import {
   DEFAULT_BUSINESS_NAME,
   fetchBusinessName,
@@ -124,6 +125,12 @@ type DashboardContextValue = {
   // Inventario (persistido en Supabase; refresca el estado tras cada upsert)
   inventory: InventoryItem[];
   addInventoryItems: (rows: NewInventoryItem[]) => Promise<number>;
+  /**
+   * Suma `unidades` al stock de UN producto (reposición rápida del banner de
+   * alertas). Optimista: el estado sube al instante y se revierte si el
+   * servidor lo rechaza. Resuelve con el stock guardado; LANZA si falla.
+   */
+  reponerStock: (id: InventoryItem["id"], unidades: number) => Promise<number>;
   // CRM / Clientes (persistido en `public.clientes`, el mismo CRM de /clientes)
   customers: Customer[];
   addCustomers: (rows: NewCustomer[]) => Promise<number>;
@@ -431,6 +438,47 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     return res.insertados + res.actualizados;
   }, []);
 
+  // ── Reposición rápida de stock ──────────────────────────────────────────────
+  // Optimista: el contador del banner y la lista crítica reaccionan al instante.
+  // La escritura va por `agregarStockProducto` (UPDATE bajo RLS, acotado por id +
+  // empresa_id, compare-and-swap frente a ventas concurrentes del POS). Si el
+  // servidor lo rechaza se deshace exactamente el delta aplicado.
+  const reponerStock = useCallback(
+    async (id: InventoryItem["id"], unidades: number): Promise<number> => {
+      // `productos.id` es uuid aunque el tipo diga number: se compara como texto.
+      const clave = String(id);
+      const sumar = (delta: number) =>
+        setInventory((prev) =>
+          prev.map((i) => (String(i.id) === clave ? { ...i, stock: i.stock + delta } : i)),
+        );
+
+      sumar(unidades);
+      const res = await agregarStockProducto(clave, unidades);
+      if (!res.ok) {
+        sumar(-unidades);
+        throw new Error(res.error);
+      }
+
+      // Se fija el valor REAL del servidor (incluye ventas que entraron en medio).
+      setInventory((prev) =>
+        prev.map((i) => (String(i.id) === clave ? { ...i, stock: res.stock } : i)),
+      );
+
+      // Espejo del POS (RAM + Dexie) para que una caja abierta en este navegador
+      // vea las unidades nuevas sin recargar. Delta negativo = sumar.
+      void descontarStockLocal(
+        [{ id: clave, qty: -unidades, esComun: false }],
+        getTenant()?.empresaId ?? null,
+      ).catch(() => {});
+
+      // El valor del inventario a costo depende del stock.
+      fetchMetricasRentabilidad().then(setMetricas);
+
+      return res.stock;
+    },
+    [],
+  );
+
   // ── Clientes ─────────────────────────────────────────────────────────────
   // Los clientes importados se PERSISTEN en `public.clientes` (el mismo CRM que
   // lee /clientes), no solo en memoria. La RPC empareja por email —o por nombre
@@ -549,6 +597,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       setBusinessName,
       inventory,
       addInventoryItems,
+      reponerStock,
       customers,
       addCustomers,
       sales,
@@ -572,6 +621,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     setBusinessName,
     inventory,
     addInventoryItems,
+    reponerStock,
     customers,
     addCustomers,
     sales,

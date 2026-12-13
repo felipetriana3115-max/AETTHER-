@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useDashboard } from "./DashboardProvider";
+import ReponerStockModal from "./ReponerStockModal";
 import {
   CRITICAL_STOCK_THRESHOLD,
   EXPIRY_SOON_DAYS,
@@ -24,7 +25,9 @@ import {
  *   1. STOCK CRÍTICO  — productos con menos de 5 unidades (rojo).
  *   2. INSUMOS POR VENCER — vencidos o que caducan dentro de 30 días (ámbar).
  *
- * Es descartable por sesión: al cerrarlo se oculta hasta la próxima recarga.
+ * Es descartable por sesión: al cerrarlo (×) se oculta hasta la próxima recarga.
+ * Tocar cualquier otra parte del banner abre <ReponerStockModal>, el panel de
+ * reposición rápida de los productos en stock crítico.
  */
 
 /** Cuántos nombres de producto mostramos antes de resumir el resto con "+N más". */
@@ -72,6 +75,8 @@ function etiquetaVencimiento(item: InventoryItem): string {
 export default function StockAlertBanner() {
   const { inventory } = useDashboard();
   const [dismissed, setDismissed] = useState(false);
+  const [modalAbierto, setModalAbierto] = useState(false);
+  const cerrarModal = useCallback(() => setModalAbierto(false), []);
 
   const { criticos, vencidos, porVencer } = useMemo(() => {
     const criticos = inventory.filter(isCriticalStock);
@@ -84,95 +89,124 @@ export default function StockAlertBanner() {
   }, [inventory]);
 
   const hayAlertas = criticos.length > 0 || vencidos.length > 0 || porVencer.length > 0;
-
-  if (!hayAlertas || dismissed) return null;
+  const mostrarBanner = hayAlertas && !dismissed;
 
   return (
-    <div
-      role="alert"
-      aria-live="polite"
-      className="sticky top-0 z-30 overflow-hidden rounded-xl border border-red-500/40 bg-gradient-to-r from-red-950/90 to-zinc-900/90 shadow-lg shadow-red-950/40 ring-1 ring-inset ring-red-500/10 backdrop-blur"
-    >
-      {/* Franja de acento roja pulsante para máxima visibilidad. */}
-      <div className="absolute inset-y-0 left-0 w-1 animate-pulse bg-red-500" />
-
-      <div className="flex flex-col gap-3 p-4 pl-5 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex gap-3">
-          <span className="mt-0.5 text-red-400">
-            <AlertIcon />
-          </span>
-          <div className="space-y-2 text-sm">
-            <p className="font-semibold text-red-200">
-              Alertas de inventario
-              <span className="ml-2 rounded-full bg-red-500/20 px-2 py-0.5 text-xs font-medium text-red-300">
-                {criticos.length + vencidos.length + porVencer.length}
-              </span>
-            </p>
-
-            {criticos.length > 0 && (
-              <p className="text-red-100/90">
-                <span className="font-semibold text-red-300">
-                  Stock crítico ({criticos.length})
-                </span>{" "}
-                — menos de {CRITICAL_STOCK_THRESHOLD} unidades:{" "}
-                <span className="text-red-100">{listarNombres(criticos)}</span>
-              </p>
-            )}
-
-            {vencidos.length > 0 && (
-              <p className="text-amber-100/90">
-                <span className="font-semibold text-amber-300">
-                  Insumos vencidos ({vencidos.length})
-                </span>{" "}
-                — retirar de inventario:{" "}
-                <span className="text-amber-100">
-                  {vencidos
-                    .map((i) => `${i.name} (${etiquetaVencimiento(i)})`)
-                    .slice(0, MAX_NOMBRES)
-                    .join(", ")}
-                  {vencidos.length > MAX_NOMBRES ? ` +${vencidos.length - MAX_NOMBRES} más` : ""}
-                </span>
-              </p>
-            )}
-
-            {porVencer.length > 0 && (
-              <p className="text-amber-100/90">
-                <span className="font-semibold text-amber-300">
-                  Por vencer ({porVencer.length})
-                </span>{" "}
-                — en los próximos {EXPIRY_SOON_DAYS} días:{" "}
-                <span className="text-amber-100">
-                  {porVencer
-                    .map((i) => `${i.name} (${etiquetaVencimiento(i)})`)
-                    .slice(0, MAX_NOMBRES)
-                    .join(", ")}
-                  {porVencer.length > MAX_NOMBRES ? ` +${porVencer.length - MAX_NOMBRES} más` : ""}
-                </span>
-              </p>
-            )}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setDismissed(true)}
-          aria-label="Descartar alertas"
-          className="self-start rounded-lg p-1.5 text-red-300/70 transition-colors hover:bg-red-500/10 hover:text-red-200"
+    <>
+      {mostrarBanner && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="sticky top-0 z-30 overflow-hidden rounded-xl border border-red-500/40 bg-gradient-to-r from-red-950/90 to-zinc-900/90 shadow-lg shadow-red-950/40 ring-1 ring-inset ring-red-500/10 backdrop-blur"
         >
-          <svg
-            className="h-4 w-4"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2.5}
-            strokeLinecap="round"
-            strokeLinejoin="round"
+          {/* Franja de acento roja pulsante para máxima visibilidad. */}
+          <div className="pointer-events-none absolute inset-y-0 left-0 w-1 animate-pulse bg-red-500" />
+
+          {/* Toda el área es pulsable y abre la reposición rápida. La × es un
+              botón HERMANO (no anidado): tocarla nunca abre el modal. */}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => setModalAbierto(true)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setModalAbierto(true);
+              }
+            }}
+            aria-haspopup="dialog"
+            className="group block w-full cursor-pointer touch-manipulation select-none p-4 pl-5 pr-12 text-left transition-colors hover:bg-red-500/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-400 active:bg-red-500/10"
           >
-            <path d="M18 6 6 18" />
-            <path d="m6 6 12 12" />
-          </svg>
-        </button>
-      </div>
-    </div>
+            <div className="flex gap-3 transition-transform duration-100 group-active:scale-[0.99]">
+              <span className="mt-0.5 text-red-400">
+                <AlertIcon />
+              </span>
+              <div className="min-w-0 flex-1 space-y-2 text-sm">
+                <p className="font-semibold text-red-200">
+                  Alertas de inventario
+                  <span className="ml-2 rounded-full bg-red-500/20 px-2 py-0.5 text-xs font-medium text-red-300">
+                    {criticos.length + vencidos.length + porVencer.length}
+                  </span>
+                </p>
+
+                {criticos.length > 0 && (
+                  <p className="text-red-100/90">
+                    <span className="font-semibold text-red-300">
+                      Stock crítico ({criticos.length})
+                    </span>{" "}
+                    — menos de {CRITICAL_STOCK_THRESHOLD} unidades:{" "}
+                    <span className="text-red-100">{listarNombres(criticos)}</span>
+                  </p>
+                )}
+
+                {vencidos.length > 0 && (
+                  <p className="text-amber-100/90">
+                    <span className="font-semibold text-amber-300">
+                      Insumos vencidos ({vencidos.length})
+                    </span>{" "}
+                    — retirar de inventario:{" "}
+                    <span className="text-amber-100">
+                      {vencidos
+                        .map((i) => `${i.name} (${etiquetaVencimiento(i)})`)
+                        .slice(0, MAX_NOMBRES)
+                        .join(", ")}
+                      {vencidos.length > MAX_NOMBRES ? ` +${vencidos.length - MAX_NOMBRES} más` : ""}
+                    </span>
+                  </p>
+                )}
+
+                {porVencer.length > 0 && (
+                  <p className="text-amber-100/90">
+                    <span className="font-semibold text-amber-300">
+                      Por vencer ({porVencer.length})
+                    </span>{" "}
+                    — en los próximos {EXPIRY_SOON_DAYS} días:{" "}
+                    <span className="text-amber-100">
+                      {porVencer
+                        .map((i) => `${i.name} (${etiquetaVencimiento(i)})`)
+                        .slice(0, MAX_NOMBRES)
+                        .join(", ")}
+                      {porVencer.length > MAX_NOMBRES ? ` +${porVencer.length - MAX_NOMBRES} más` : ""}
+                    </span>
+                  </p>
+                )}
+
+                <span className="inline-flex items-center gap-1 rounded-lg bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-200 ring-1 ring-inset ring-red-500/30 transition-colors group-hover:bg-red-500/25">
+                  {criticos.length > 0 ? "Ver y reponer" : "Ver stock bajo"}
+                  <span aria-hidden="true" className="transition-transform group-hover:translate-x-0.5">→</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDismissed(true);
+            }}
+            aria-label="Descartar alertas"
+            className="absolute right-2 top-2 z-10 touch-manipulation rounded-lg p-2 text-red-300/70 transition-colors hover:bg-red-500/10 hover:text-red-200 active:scale-95"
+          >
+            <svg
+              className="h-4 w-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+      )}
+
+      {/* Fuera del banner: si al reponer se apagan todas las alertas, el banner
+          desaparece pero el panel sigue abierto mostrando la confirmación. */}
+      {modalAbierto && <ReponerStockModal onClose={cerrarModal} />}
+    </>
   );
 }

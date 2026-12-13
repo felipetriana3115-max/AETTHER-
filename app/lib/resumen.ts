@@ -870,3 +870,103 @@ export async function recibirCompra(input: RecibirCompraInput): Promise<boolean>
   }
   return true;
 }
+
+// ── Reposición rápida de stock (banner de alertas del dashboard) ─────────────
+
+export type AgregarStockResultado =
+  | { ok: true; stock: number }
+  | { ok: false; error: string };
+
+/** Tope por operación: evita que un dedazo (p. ej. "1000000") infle el stock. */
+export const MAX_UNIDADES_REPOSICION = 100_000;
+
+/**
+ * Suma `unidades` al `stock_actual` de UN producto de la empresa activa.
+ *
+ * Es el MISMO flujo seguro que usa el módulo de Inventario (`ProductForm`): un
+ * UPDATE directo sobre `public.productos` con el cliente autenticado, así que lo
+ * gobiernan las políticas existentes (`empresa_id = mi_empresa()` y
+ * `tengo_permiso('inventario')`). No hay `service_role` ni SQL nuevo. Además de
+ * RLS, cada sentencia filtra EXPLÍCITO por `id` Y `empresa_id` de la sesión viva
+ * (defensa en profundidad, igual que el resto de lecturas del dashboard).
+ *
+ * CONCURRENCIA: el POS puede descontar stock entre la lectura y la escritura.
+ * En vez de un "leer y pisar" ciego, el UPDATE es condicional al valor leído
+ * (compare-and-swap): si otra caja vendió en medio, no toca ninguna fila y se
+ * reintenta con el stock fresco. Así nunca se pierde ni una venta ni la
+ * reposición.
+ *
+ * Si el UPDATE no alcanza filas y el stock NO cambió entre lecturas, no fue una
+ * carrera sino RLS filtrando la escritura (usuario sin permiso de inventario):
+ * se reporta como tal en vez de reintentar en bucle.
+ */
+export async function agregarStockProducto(
+  productoId: string,
+  unidades: number,
+): Promise<AgregarStockResultado> {
+  if (!Number.isInteger(unidades) || unidades <= 0 || unidades > MAX_UNIDADES_REPOSICION) {
+    return {
+      ok: false,
+      error: `La cantidad debe ser un entero entre 1 y ${MAX_UNIDADES_REPOSICION.toLocaleString("es-CO")}.`,
+    };
+  }
+
+  const empresaId = await getEmpresaIdActiva();
+  if (!empresaId) {
+    return { ok: false, error: "No hay una empresa activa en la sesión. Vuelve a iniciar sesión." };
+  }
+
+  let leidoAnterior: number | null | undefined;
+  for (let intento = 0; intento < 4; intento++) {
+    const lectura = await supabase
+      .from("productos")
+      .select("stock_actual")
+      .eq("id", productoId)
+      .eq("empresa_id", empresaId)
+      .maybeSingle();
+
+    if (lectura.error) {
+      console.error("[resumen] No se pudo leer el stock del producto:", lectura.error.message);
+      return { ok: false, error: lectura.error.message };
+    }
+    if (!lectura.data) {
+      return { ok: false, error: "El producto no existe en el catálogo de tu empresa." };
+    }
+
+    const crudo = (lectura.data as { stock_actual: number | null }).stock_actual;
+    if (intento > 0 && crudo === leidoAnterior) {
+      return {
+        ok: false,
+        error: "No tienes permiso para modificar el inventario de esta empresa.",
+      };
+    }
+    leidoAnterior = crudo;
+
+    const previo = Number(crudo ?? 0);
+    const nuevo = previo + unidades;
+
+    let update = supabase
+      .from("productos")
+      .update({ stock_actual: nuevo })
+      .eq("id", productoId)
+      .eq("empresa_id", empresaId);
+    update = crudo == null ? update.is("stock_actual", null) : update.eq("stock_actual", crudo);
+
+    const escritura = await update.select("stock_actual").maybeSingle();
+    if (escritura.error) {
+      console.error("[resumen] No se pudo sumar el stock:", escritura.error.message);
+      return { ok: false, error: escritura.error.message };
+    }
+    if (escritura.data) {
+      const guardado = (escritura.data as { stock_actual: number | null }).stock_actual;
+      return { ok: true, stock: Number(guardado ?? nuevo) };
+    }
+    // 0 filas → el stock cambió en medio (venta en el POS) o RLS bloqueó: la
+    // siguiente vuelta lo distingue comparando con lo leído.
+  }
+
+  return {
+    ok: false,
+    error: "El stock cambió varias veces mientras se guardaba. Intenta de nuevo.",
+  };
+}
