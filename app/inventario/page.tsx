@@ -10,6 +10,12 @@ import { soportaCamara } from "../lib/barcode-camera";
 import { olvidarProductoLocal } from "../lib/offline/catalog";
 import { normalizarCodigoBarras } from "../lib/productos";
 import { formatCOP } from "../lib/data-model";
+import { useRolSesion } from "../lib/useRol";
+import {
+  guardarPermitirStockNegativo,
+  sincronizarPermitirStockNegativo,
+  usePermitirStockNegativo,
+} from "../lib/stock-negativo";
 
 /**
  * Gestión de inventario y catálogo (inspirado en Eleventa).
@@ -66,6 +72,31 @@ export default function InventarioPage() {
    * renderiza `false` (sin botón) y el cliente lo recalcula al montar.
    */
   const camaraDisponible = useSyncExternalStore(SIN_SUSCRIPCION, soportaCamara, () => false);
+
+  /**
+   * "Permitir venta sin stock (negativo)": ajuste de la EMPRESA
+   * (`empresas.permitir_stock_negativo`). Solo el administrador lo cambia (lo
+   * impone la RPC); el resto lo ve en solo lectura.
+   */
+  const permitirNegativo = usePermitirStockNegativo();
+  const { esAdministrador } = useRolSesion();
+  const [guardandoAjuste, setGuardandoAjuste] = useState(false);
+
+  useEffect(() => {
+    void sincronizarPermitirStockNegativo();
+  }, []);
+
+  const alternarNegativo = useCallback(async () => {
+    setGuardandoAjuste(true);
+    try {
+      await guardarPermitirStockNegativo(!permitirNegativo);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo guardar el ajuste.");
+    } finally {
+      setGuardandoAjuste(false);
+    }
+  }, [permitirNegativo]);
 
   // Carga (o recarga) el catálogo completo. RLS ya lo aísla por empresa.
   const cargar = useCallback(async () => {
@@ -192,7 +223,9 @@ export default function InventarioPage() {
 
   // Métricas rápidas del catálogo (calculadas sobre las filas reales).
   const totalUnidades = productos.reduce((s, p) => s + p.stock_actual, 0);
-  const stockBajo = productos.filter((p) => p.stock_actual <= p.stock_minimo).length;
+  const stockBajo = productos.filter(
+    (p) => p.stock_actual < 0 || p.stock_actual <= p.stock_minimo,
+  ).length;
   const valorInventario = productos.reduce((s, p) => s + p.stock_actual * p.precio_venta, 0);
 
   // Tras guardar en el modal, recargamos el catálogo y lo cerramos.
@@ -326,6 +359,37 @@ export default function InventarioPage() {
         )}
       </div>
 
+      {/* Ajuste de la empresa: venta sin stock */}
+      <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-3">
+        <div className="min-w-0">
+          <p id="inv-stock-negativo" className="text-sm font-medium text-zinc-100">
+            Permitir venta sin stock (negativo)
+          </p>
+          <p className="text-xs text-zinc-500">
+            {esAdministrador
+              ? "El POS podrá facturar productos en 0 o negativo; el stock queda en negativo hasta reponer."
+              : "Solo el administrador puede cambiar este ajuste."}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={permitirNegativo}
+          aria-labelledby="inv-stock-negativo"
+          onClick={alternarNegativo}
+          disabled={!esAdministrador || guardandoAjuste}
+          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+            permitirNegativo ? "bg-violet-500" : "bg-zinc-700"
+          }`}
+        >
+          <span
+            className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+              permitirNegativo ? "translate-x-5" : "translate-x-0.5"
+            }`}
+          />
+        </button>
+      </div>
+
       {/* Tabla de productos */}
       <div className="overflow-x-auto rounded-xl border border-violet-500/15 bg-zinc-900/50">
         <table className="w-full min-w-[720px] text-left text-sm">
@@ -356,7 +420,8 @@ export default function InventarioPage() {
               </tr>
             ) : (
               filtrados.map((p) => {
-                const bajo = p.stock_actual <= p.stock_minimo;
+                const negativo = p.stock_actual < 0;
+                const bajo = negativo || p.stock_actual <= p.stock_minimo;
                 return (
                   <tr key={p.id} className="transition-colors hover:bg-zinc-800/30">
                     <td className="px-4 py-3 font-medium text-zinc-100">{p.descripcion}</td>
@@ -373,7 +438,11 @@ export default function InventarioPage() {
                       }`}
                     >
                       {p.stock_actual}
-                      {bajo && <span className="ml-1 text-[10px] uppercase">bajo</span>}
+                      {negativo ? (
+                        <span className="ml-1 text-[10px]">und</span>
+                      ) : (
+                        bajo && <span className="ml-1 text-[10px] uppercase">bajo</span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-2">

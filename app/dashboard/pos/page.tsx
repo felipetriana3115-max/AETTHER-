@@ -45,6 +45,11 @@ import {
 import { enqueueVenta } from "../../lib/offline/outbox";
 import { useOffline } from "../../lib/offline/useOffline";
 import { useRolSesion } from "../../lib/useRol";
+import {
+  permiteStockNegativo,
+  sincronizarPermitirStockNegativo,
+  usePermitirStockNegativo,
+} from "../../lib/stock-negativo";
 import VentaDetalleModal from "../../components/VentaDetalleModal";
 import TouchQwertyKeyboard from "../../components/TouchQwertyKeyboard";
 import { buscarVentaPorFolio, type TicketEncontrado } from "../../lib/ventas";
@@ -271,7 +276,9 @@ const TarjetaProducto = memo(function TarjetaProducto({
   producto: Producto;
   onAgregar: (p: Producto) => void;
 }) {
-  const agotado = producto.stock_actual <= 0;
+  // Con "venta sin stock" activa, un 0 o negativo se vende igual que cualquier otro.
+  const permitirNegativo = usePermitirStockNegativo();
+  const agotado = !permitirNegativo && producto.stock_actual <= 0;
   return (
     <button
       type="button"
@@ -313,7 +320,8 @@ const FilaResultado = memo(function FilaResultado({
   /** Resaltada por la navegación con flechas del teclado físico. */
   activo?: boolean;
 }) {
-  const agotado = producto.stock_actual <= 0;
+  const permitirNegativo = usePermitirStockNegativo();
+  const agotado = !permitirNegativo && producto.stock_actual <= 0;
   return (
     <button
       type="button"
@@ -629,10 +637,12 @@ const BuscadorNombre = memo(
     /** Agrega la fila `i` si está disponible; si no, la primera con stock. */
     const elegir = useCallback(
       (lista: Producto[], i: number) => {
+        // Con venta sin stock activa, cualquier fila es elegible (también 0/negativo).
+        const disponible = (x: Producto) => permiteStockNegativo() || x.stock_actual > 0;
         const p =
-          i >= 0 && lista[i] && lista[i].stock_actual > 0
+          i >= 0 && lista[i] && disponible(lista[i])
             ? lista[i]
-            : lista.find((x) => x.stock_actual > 0);
+            : lista.find(disponible);
         if (p) onAgregar(p);
       },
       [onAgregar],
@@ -1530,6 +1540,21 @@ export default function PosPage() {
   }, []);
 
   /**
+   * Ajuste "venta sin stock" de la empresa: caché local al instante y
+   * confirmación contra `empresas` al montar y al volver a la pestaña (el
+   * admin pudo cambiarlo desde otro equipo). Otras pestañas de este navegador
+   * se enteran solas por el evento `storage`.
+   */
+  useEffect(() => {
+    void sincronizarPermitirStockNegativo();
+    const alVolver = () => {
+      if (document.visibilityState === "visible") void sincronizarPermitirStockNegativo();
+    };
+    document.addEventListener("visibilitychange", alVolver);
+    return () => document.removeEventListener("visibilitychange", alVolver);
+  }, []);
+
+  /**
    * Versión del índice en RAM. El cobro descuenta stock en memoria de forma
    * síncrona; suscribirse aquí hace que el grid y los resultados de búsqueda
    * reflejen ese descuento sin releer nada de disco.
@@ -1683,7 +1708,10 @@ export default function PosPage() {
    * unidad más, lo dice en rojo y deja el carrito como estaba.
    */
   const agregar = useCallback((p: Producto) => {
-    if (p.stock_actual <= 0) {
+    // "Venta sin stock" activa en la empresa: no hay tope (el servidor también
+    // lo omite y deja el stock en negativo). Se lee al momento del gesto.
+    const sinTope = permiteStockNegativo();
+    if (!sinTope && p.stock_actual <= 0) {
       setFeedback({ tone: "error", msg: `Sin stock: "${p.nombre}" no tiene existencias.` });
       return;
     }
@@ -1693,7 +1721,7 @@ export default function PosPage() {
       const existente = prev.find((l) => l.id === p.id);
       // Hueco que queda hasta el stock disponible (los artículos comunes
       // llegan con stock Infinity, así que para ellos nunca acota).
-      if (p.stock_actual - (existente?.qty ?? 0) <= 0) {
+      if (!sinTope && p.stock_actual - (existente?.qty ?? 0) <= 0) {
         setFeedback({
           tone: "error",
           msg: `Solo hay ${p.stock_actual} unidad(es) de "${p.nombre}".`,
@@ -1707,12 +1735,13 @@ export default function PosPage() {
   }, []);
 
   const cambiarQty = useCallback((id: string | number, delta: number) => {
+    const sinTope = permiteStockNegativo();
     setCarrito((prev) =>
       prev
         .map((l) => {
           if (l.id !== id) return l;
           const nueva = l.qty + delta;
-          if (nueva > l.stock_actual) {
+          if (!sinTope && nueva > l.stock_actual) {
             setFeedback({ tone: "error", msg: `Solo hay ${l.stock_actual} unidad(es) de "${l.nombre}".` });
             return l;
           }
@@ -1739,10 +1768,11 @@ export default function PosPage() {
         quitar(id);
         return;
       }
+      const sinTope = permiteStockNegativo();
       setCarrito((prev) =>
         prev.map((l) => {
           if (l.id !== id) return l;
-          if (n > l.stock_actual) {
+          if (!sinTope && n > l.stock_actual) {
             setFeedback({
               tone: "error",
               msg: `Solo hay ${l.stock_actual} unidad(es) de "${l.nombre}".`,
@@ -2126,9 +2156,13 @@ export default function PosPage() {
       // Validación de stock en cliente: feedback inmediato. El servidor la
       // revalida al sincronizar (fuente de verdad). Los artículos comunes no
       // tienen inventario, así que se excluyen del control de stock.
-      const sinStock = carrito
-        .filter((l) => !l.esComun)
-        .find((l) => l.stock_actual <= 0 || l.qty > l.stock_actual);
+      // Con "venta sin stock" activa no se bloquea: el servidor descuenta igual
+      // y deja el negativo real.
+      const sinStock = permiteStockNegativo()
+        ? undefined
+        : carrito
+            .filter((l) => !l.esComun)
+            .find((l) => l.stock_actual <= 0 || l.qty > l.stock_actual);
       if (sinStock) {
         setFeedback({
           tone: "error",
