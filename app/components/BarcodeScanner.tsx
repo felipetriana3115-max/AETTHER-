@@ -75,6 +75,12 @@ type Props = {
    * asíncrono, que vuelve a resolver la empresa por su cuenta.
    */
   empresaId?: string | null;
+  /**
+   * Teclado virtual a pedir al enfocar. `"none"` (el POS táctil) deja que el
+   * lector USB/Bluetooth teclee sin que Android levante su teclado encima del
+   * carrito; un teclado físico sigue funcionando igual.
+   */
+  inputMode?: "numeric" | "none" | "text";
 };
 
 /** Debounce de la búsqueda al escribir (ms). */
@@ -88,6 +94,7 @@ function BarcodeScanner(
     placeholder = "Escanea o escribe el código de barras… (Enter)",
     autoFocus = true,
     empresaId = null,
+    inputMode = "numeric",
   }: Props,
   ref: React.Ref<BarcodeScannerHandle>,
 ) {
@@ -246,7 +253,7 @@ function BarcodeScanner(
       <input
         ref={inputRef}
         autoFocus={autoFocus}
-        inputMode="numeric"
+        inputMode={inputMode}
         value={codigo}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}

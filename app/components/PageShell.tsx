@@ -10,6 +10,11 @@ type PageShellProps = {
   children: ReactNode;
   /** Acción opcional a la derecha del header (botón, filtro, etc.). */
   action?: ReactNode;
+  /**
+   * Oculta el buscador global de la barra superior. El POS táctil lo apaga
+   * para que un toque accidental no levante el teclado virtual de Android.
+   */
+  hideSearch?: boolean;
 };
 
 /**
@@ -17,7 +22,7 @@ type PageShellProps = {
  * de contenido. Mantiene la estética cyberpunk (negro puro, bordes
  * violet-500/15 y glow morado) consistente en todo el ERP.
  */
-export default function PageShell({ title, subtitle, children, action }: PageShellProps) {
+export default function PageShell({ title, subtitle, children, action, hideSearch = false }: PageShellProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   return (
@@ -60,6 +65,7 @@ export default function PageShell({ title, subtitle, children, action }: PageShe
           <div className="flex items-center gap-3">
             {action}
             <InstallButton />
+            {!hideSearch && (
             <div className="relative hidden md:block">
               <span className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
@@ -73,6 +79,7 @@ export default function PageShell({ title, subtitle, children, action }: PageShe
                 className="w-56 rounded-lg border border-zinc-800 bg-zinc-900 py-2 pl-9 pr-3 text-sm text-zinc-200 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
               />
             </div>
+            )}
             <button
               type="button"
               className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"

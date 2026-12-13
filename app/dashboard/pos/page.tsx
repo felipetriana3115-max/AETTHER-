@@ -1,6 +1,6 @@
 "use client";
 
-import { Trash2, ArrowLeftRight, Banknote, AlertTriangle, CheckCircle2, Printer, X, RefreshCw, Plus, CircleDollarSign, User, Delete } from "lucide-react";
+import { Trash2, ArrowLeftRight, Banknote, AlertTriangle, CheckCircle2, Printer, X, RefreshCw, Plus, CircleDollarSign, User, Delete, Search, LogOut } from "lucide-react";
 import {
   forwardRef,
   memo,
@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import { useHotkeys } from "react-hotkeys-hook";
 import PageShell from "../../components/PageShell";
 import { useDashboard } from "../../components/DashboardProvider";
@@ -136,6 +137,9 @@ const BUSQUEDA_DEBOUNCE_MS = 150;
  * en un equipo con poca RAM no es comparar cadenas, es montar nodos del DOM.
  */
 const MAX_RESULTADOS = 15;
+
+/** Casilla del desglose mixto editable con el teclado táctil. */
+type CampoMixto = MetodoCaja | "recibido";
 
 /** Casilla vacía del desglose mixto (un importe por medio de caja). */
 const MONTOS_MIXTO_VACIO: Record<MetodoCaja, string> = {
@@ -330,36 +334,26 @@ const FilaResultado = memo(function FilaResultado({
  * Línea del carrito. Memoizada: al teclear en el modal de cobro (o al sumar
  * una unidad en OTRA línea) el resto del carrito ya no se vuelve a pintar.
  *
- * La cantidad se ajusta AQUÍ y solo aquí: es un INPUT táctil, no solo +/−.
- * Tocarlo selecciona el número y se teclea el total de golpe ("12") en vez de
- * pulsar + doce veces. El valor vive en un buffer local mientras se edita —el
- * campo puede quedar vacío a medio teclear— y se confirma al salir del campo o
- * con Enter; 0 quita la línea y Escape cancela y restaura la cantidad previa.
+ * La cantidad NO es un `<input>` (abriría el teclado de Android): es un botón
+ * que muestra las unidades y, al tocarlo, abre <ModalCantidad> con el teclado
+ * numérico táctil y atajos (2, 5, 10, 12, 30) para fijar el total de golpe en
+ * vez de pulsar + doce veces.
  */
 const FilaCarrito = memo(function FilaCarrito({
   linea,
   seleccionada,
   onSeleccionar,
   onCambiarQty,
-  onFijarQty,
+  onEditarQty,
   onQuitar,
 }: {
   linea: LineaCarrito;
   seleccionada: boolean;
   onSeleccionar: (id: string | number) => void;
   onCambiarQty: (id: string | number, delta: number) => void;
-  onFijarQty: (id: string | number, qty: number) => void;
+  onEditarQty: (linea: LineaCarrito) => void;
   onQuitar: (id: string | number) => void;
 }) {
-  const [edicion, setEdicion] = useState<string | null>(null);
-  /**
-   * Marca "esta salida del campo es un Escape". `blur()` dispara `onBlur` en el
-   * mismo tick, antes de que el `setEdicion(null)` del Escape se aplique: sin
-   * esta bandera síncrona el handler de salida leería el buffer viejo y
-   * confirmaría justo la cantidad que el cajero quiso descartar.
-   */
-  const cancelandoRef = useRef(false);
-
   return (
     <div
       role="button"
@@ -396,43 +390,18 @@ const FilaCarrito = memo(function FilaCarrito({
         >
           −
         </button>
-        <input
-          value={edicion ?? String(linea.qty)}
-          inputMode="numeric"
-          aria-label={`Cantidad de ${linea.nombre}`}
-          title="Toca y escribe la cantidad exacta"
-          onClick={(e) => e.stopPropagation()}
-          onFocus={(e) => e.currentTarget.select()}
-          // Con ratón, el mouseup posterior al focus colapsa la selección y
-          // dejaría el cursor en medio del número: lo cancelamos para que
-          // teclear SIEMPRE reemplace la cantidad entera, no la concatene.
-          onMouseUp={(e) => e.preventDefault()}
-          onChange={(e) => setEdicion(e.target.value.replace(/\D/g, "").slice(0, 3))}
-          onBlur={() => {
-            if (cancelandoRef.current) {
-              cancelandoRef.current = false;
-              setEdicion(null);
-              return;
-            }
-            if (edicion === null) return;
-            onFijarQty(linea.id, Number(edicion) || 0);
-            setEdicion(null);
+        <button
+          type="button"
+          aria-label={`Cantidad de ${linea.nombre}: ${linea.qty}. Toca para cambiarla`}
+          title="Toca para fijar la cantidad exacta"
+          onClick={(e) => {
+            e.stopPropagation();
+            onEditarQty(linea);
           }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.currentTarget.blur();
-              return;
-            }
-            // Escape: descarta lo tecleado y sale sin tocar el carrito.
-            if (e.key === "Escape") {
-              e.preventDefault();
-              cancelandoRef.current = true;
-              e.currentTarget.blur();
-            }
-          }}
-          className="h-10 w-12 rounded-lg border border-zinc-800 bg-zinc-950 text-center text-base font-semibold tabular-nums text-zinc-100 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-        />
+          className="h-10 min-w-12 touch-manipulation rounded-lg border border-zinc-800 bg-zinc-950 px-2 text-center text-base font-semibold tabular-nums text-zinc-100 hover:border-violet-500/60 active:scale-95"
+        >
+          {linea.qty}
+        </button>
         <button
           type="button"
           onClick={(e) => {
@@ -577,11 +546,14 @@ const BuscadorNombre = memo(
       mostrarLista,
       onTermino,
       onAgregar,
+      onCerrar,
     }: {
       resultados: Producto[];
       mostrarLista: boolean;
       onTermino: (termino: string) => void;
       onAgregar: (p: Producto) => void;
+      /** Vuelve a esconder el buscador (botón ✕ o Escape). */
+      onCerrar: () => void;
     },
     ref: React.Ref<BuscadorNombreHandle>,
   ) {
@@ -612,18 +584,31 @@ const BuscadorNombre = memo(
 
     return (
       <div className="relative mt-3">
-        <input
-          id="buscar-producto"
-          value={valor}
-          onChange={(e) => alEscribir(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") limpiar();
-          }}
-          autoComplete="off"
-          placeholder="¿Sin código? Busca por nombre…"
-          aria-label="Buscar producto por nombre"
-          className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-        />
+        <div className="flex gap-2">
+          <input
+            id="buscar-producto"
+            // Solo se monta cuando el cajero pide "Buscar por texto": ahí sí
+            // quiere escribir, así que el teclado se abre a propósito.
+            autoFocus
+            value={valor}
+            onChange={(e) => alEscribir(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") onCerrar();
+            }}
+            autoComplete="off"
+            placeholder="¿Sin código? Busca por nombre…"
+            aria-label="Buscar producto por nombre"
+            className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
+          />
+          <button
+            type="button"
+            onClick={onCerrar}
+            aria-label="Cerrar la búsqueda por texto"
+            className="flex w-12 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-zinc-800 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <X className="h-5 w-5" aria-hidden />
+          </button>
+        </div>
         {mostrarLista && (
           <div className="mt-2 max-h-72 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950">
             {resultados.length === 0 ? (
@@ -747,14 +732,14 @@ const ListaCarrito = memo(function ListaCarrito({
   seleccionado,
   onSeleccionar,
   onCambiarQty,
-  onFijarQty,
+  onEditarQty,
   onQuitar,
 }: {
   carrito: LineaCarrito[];
   seleccionado: string | number | null;
   onSeleccionar: (id: string | number) => void;
   onCambiarQty: (id: string | number, delta: number) => void;
-  onFijarQty: (id: string | number, qty: number) => void;
+  onEditarQty: (linea: LineaCarrito) => void;
   onQuitar: (id: string | number) => void;
 }) {
   return (
@@ -769,7 +754,7 @@ const ListaCarrito = memo(function ListaCarrito({
             seleccionada={seleccionado === l.id}
             onSeleccionar={onSeleccionar}
             onCambiarQty={onCambiarQty}
-            onFijarQty={onFijarQty}
+            onEditarQty={onEditarQty}
             onQuitar={onQuitar}
           />
         ))
@@ -778,19 +763,228 @@ const ListaCarrito = memo(function ListaCarrito({
   );
 });
 
-/** Nombre que se asume cuando el cajero deja el campo vacío y pulsa Agregar. */
-const NOMBRE_COMUN_POR_DEFECTO = "Artículo común";
+/** Nombre con el que entra al carrito un artículo común (ítem suelto). */
+const NOMBRE_COMUN = "Varios";
+
+/** Atajos de importe del artículo común (lo más vendido "suelto" en mostrador). */
+const MONTOS_COMUN = [500, 1000, 2000, 5000, 10000];
+
+/** Teclas del teclado numérico táctil (el ⌫ se pinta aparte con su icono). */
+const TECLAS_NUMERICAS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0"] as const;
 
 /**
- * Modal "Artículo común" (Ctrl+P) — ESTADO AISLADO.
+ * Aplica una tecla del teclado numérico a un importe en dígitos: "back" borra
+ * la última cifra, "clear" lo vacía; el resto se concatena sin ceros a la
+ * izquierda y con tope de 9 cifras (cientos de millones de pesos).
+ */
+function aplicarTecla(prev: string, tecla: string): string {
+  if (tecla === "back") return prev.slice(0, -1);
+  if (tecla === "clear") return "";
+  return (prev + tecla).replace(/^0+(?=\d)/, "").slice(0, 9);
+}
+
+/**
+ * Suelta el foco del elemento activo. Con ningún input enfocado, Android
+ * esconde (o no llega a sacar) su teclado virtual.
+ */
+function soltarFoco() {
+  if (typeof document === "undefined") return;
+  (document.activeElement as HTMLElement | null)?.blur();
+}
+
+/**
+ * Teclado numérico táctil — sustituye al teclado virtual de Android en caja.
+ * Memoizado: `onTecla` tiene identidad estable, así que teclear solo repinta
+ * el display, no las 12 teclas.
+ */
+const TecladoNumerico = memo(function TecladoNumerico({
+  onTecla,
+}: {
+  onTecla: (tecla: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-3 gap-2">
+      {TECLAS_NUMERICAS.map((t) => (
+        <button
+          key={t}
+          type="button"
+          onClick={() => onTecla(t)}
+          className="h-14 touch-manipulation rounded-lg border border-zinc-800 bg-zinc-950 text-xl font-semibold text-zinc-100 hover:bg-zinc-800 active:scale-95"
+        >
+          {t}
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={() => onTecla("back")}
+        onDoubleClick={() => onTecla("clear")}
+        aria-label="Borrar último dígito"
+        title="Borrar (doble toque: limpiar)"
+        className="flex h-14 touch-manipulation items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-xl text-zinc-300 hover:bg-red-500/10 hover:text-red-400 active:scale-95"
+      >
+        <Delete className="h-5 w-5" aria-hidden />
+      </button>
+    </div>
+  );
+});
+
+/**
+ * Teclado FÍSICO mientras un modal de importe está abierto. Con el foco fuera
+ * de cualquier input (justo para que Android no saque su teclado), los
+ * eventos llegan a `window`: aquí se traducen a las mismas teclas del teclado
+ * táctil para no perder el flujo híbrido de las cajas con teclado USB.
+ */
+function useTecladoFisico(
+  activo: boolean,
+  onTecla: (tecla: string) => void,
+  onEnter: () => void,
+  onEscape: () => void,
+) {
+  // Refs: el listener se registra una sola vez por apertura y siempre llama a
+  // la versión vigente de cada handler.
+  const handlers = useRef({ onTecla, onEnter, onEscape });
+  useEffect(() => {
+    handlers.current = { onTecla, onEnter, onEscape };
+  });
+  useEffect(() => {
+    if (!activo) return;
+    const onKey = (e: KeyboardEvent) => {
+      // Si algún input sí tiene el foco (p. ej. el de otro modal), no se roba.
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (/^\d$/.test(e.key)) {
+        e.preventDefault();
+        handlers.current.onTecla(e.key);
+      } else if (e.key === "Backspace") {
+        e.preventDefault();
+        handlers.current.onTecla("back");
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        handlers.current.onEnter();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        handlers.current.onEscape();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activo]);
+}
+
+/** Atajos de cantidad: un toque fija las unidades y cierra el teclado. */
+const CANTIDADES_RAPIDAS = [2, 5, 10, 12, 30];
+
+/**
+ * Modal de cantidad de una línea del carrito — TECLADO TÁCTIL, SIN INPUTS.
  *
- * Nombre y precio viven dentro del modal: teclearlos no dispara un solo render
- * de `PosPage`, que es lo que hacía que en una terminal lenta cada letra del
- * precio se sintiera pegada. Los datos solo suben al confirmar.
+ * Arranca vacío (mostrando la cantidad actual como referencia) para que lo
+ * tecleado REEMPLACE las unidades en vez de concatenarse. Los atajos confirman
+ * al instante; con el teclado se confirma con "Listo". 0 quita la línea (lo
+ * resuelve `fijarQty`), y el tope de stock también se aplica allí.
+ */
+const ModalCantidad = memo(function ModalCantidad({
+  linea,
+  onCerrar,
+  onConfirmar,
+}: {
+  linea: LineaCarrito;
+  onCerrar: () => void;
+  onConfirmar: (id: string | number, qty: number) => void;
+}) {
+  const [valor, setValor] = useState("");
+  const vacio = valor === "";
+  const qty = vacio ? linea.qty : Number(valor);
+  const limitado = Number.isFinite(linea.stock_actual);
+
+  const teclear = useCallback((tecla: string) => {
+    // 4 cifras bastan para unidades y evitan un "999999" accidental.
+    setValor((prev) => aplicarTecla(prev, tecla).slice(0, 4));
+  }, []);
+
+  const confirmar = (n: number) => onConfirmar(linea.id, n);
+  const listo = () => (vacio ? onCerrar() : confirmar(Number(valor)));
+
+  useTecladoFisico(true, teclear, listo, onCerrar);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cantidad-titulo"
+      onClick={onCerrar}
+    >
+      <div
+        className="w-full max-w-sm rounded-2xl border border-violet-500/25 bg-zinc-900 p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id="cantidad-titulo" className="truncate text-base font-semibold text-zinc-100">
+          Cantidad · {linea.nombre}
+        </h3>
+        <p className="mt-0.5 text-xs text-zinc-500">
+          {formatCOP(linea.precio)} c/u{limitado ? ` · Stock ${linea.stock_actual}` : ""}
+        </p>
+
+        {/* Display (no editable): la cantidad actual en gris hasta teclear. */}
+        <div className="mt-3 flex items-baseline justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3">
+          <span className="text-sm tabular-nums text-zinc-500">{formatCOP(linea.precio * qty)}</span>
+          <span
+            aria-live="polite"
+            className={`text-4xl font-bold tabular-nums ${vacio ? "text-zinc-600" : "text-violet-200"}`}
+          >
+            {qty}
+          </span>
+        </div>
+
+        {/* Atajos: confirman al instante */}
+        <div className="mt-2.5 grid grid-cols-5 gap-1.5">
+          {CANTIDADES_RAPIDAS.map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => confirmar(n)}
+              className="h-12 touch-manipulation rounded-lg border border-violet-500/30 bg-violet-500/10 text-base font-semibold text-violet-200 hover:bg-violet-500/20 active:scale-95"
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-2.5">
+          <TecladoNumerico onTecla={teclear} />
+        </div>
+
+        <div className="mt-4 flex gap-2.5">
+          <button
+            type="button"
+            onClick={onCerrar}
+            className="h-14 flex-1 touch-manipulation rounded-xl border border-zinc-700 text-sm font-medium text-zinc-300 hover:bg-zinc-800"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={listo}
+            className="h-14 flex-[1.4] touch-manipulation rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 text-base font-semibold text-white active:scale-[0.98]"
+          >
+            {!vacio && Number(valor) === 0 ? "Quitar del carrito" : "Listo"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/**
+ * Modal "Artículo común" (Ctrl+P) — CALCULADORA TÁCTIL, SIN INPUTS.
  *
- * El modal se monta al abrirse (`{comunAbierto && …}`), así que los campos ya
- * empiezan vacíos sin necesidad de limpiarlos a mano, y el autofoco cabe en un
- * efecto de montaje.
+ * Ni un solo `<input>`: el importe se arma con el teclado numérico en pantalla
+ * y los atajos de billete, así que el teclado QWERTY de Android jamás aparece.
+ * El ítem entra al carrito como "Varios" y el modal se cierra en el mismo toque.
+ *
+ * El importe vive dentro del modal: teclear no repinta `PosPage`. Se monta al
+ * abrirse (`{comunAbierto && …}`), así que siempre empieza en $ 0.
  */
 const ModalArticuloComun = memo(function ModalArticuloComun({
   onCerrar,
@@ -799,13 +993,19 @@ const ModalArticuloComun = memo(function ModalArticuloComun({
   onCerrar: () => void;
   onConfirmar: (nombre: string, precioTexto: string) => void;
 }) {
-  const [nombre, setNombre] = useState("");
   const [precio, setPrecio] = useState("");
-  const nombreRef = useRef<HTMLInputElement>(null);
+  const monto = Number(precio) || 0;
 
-  useEffect(() => {
-    nombreRef.current?.focus();
+  const teclear = useCallback((tecla: string) => {
+    setPrecio((prev) => aplicarTecla(prev, tecla));
   }, []);
+
+  const agregar = () => {
+    if (monto <= 0) return;
+    onConfirmar(NOMBRE_COMUN, precio);
+  };
+
+  useTecladoFisico(true, teclear, agregar, onCerrar);
 
   return (
     <div
@@ -820,79 +1020,59 @@ const ModalArticuloComun = memo(function ModalArticuloComun({
       onClick={onCerrar}
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-violet-500/25 bg-zinc-900 p-6 shadow-2xl"
+        className="w-full max-w-sm rounded-2xl border border-violet-500/25 bg-zinc-900 p-5"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 id="comun-titulo" className="text-base font-semibold text-zinc-100">
-          Artículo común
-        </h3>
-        <p className="mt-1 text-xs text-zinc-500">
-          Venta suelta que no está en el inventario. No descuenta stock.
-        </p>
+        <div className="flex items-baseline justify-between gap-3">
+          <h3 id="comun-titulo" className="text-base font-semibold text-zinc-100">
+            Artículo común
+          </h3>
+          <span className="text-xs text-zinc-500">Entra como “{NOMBRE_COMUN}”</span>
+        </div>
 
-        <form
-          className="mt-4 space-y-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            // Sin nombre no se bloquea el cobro: en mostrador lo que importa es
-            // el importe, y parar la caja por una etiqueta cuesta más que
-            // asumir "Artículo común".
-            onConfirmar(nombre.trim() || NOMBRE_COMUN_POR_DEFECTO, precio);
-          }}
+        {/* Display del importe (no editable: lo controla el teclado táctil). */}
+        <div
+          aria-live="polite"
+          className="mt-3 rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-right text-4xl font-bold tabular-nums text-violet-200"
         >
-          <div>
-            <label htmlFor="comun-nombre" className="mb-1.5 block text-xs font-medium text-zinc-400">
-              Nombre
-            </label>
-            <input
-              id="comun-nombre"
-              ref={nombreRef}
-              value={nombre}
-              onChange={(e) => setNombre(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") onCerrar();
-              }}
-              placeholder={`Ej. Bolsa, servicio, varios… (vacío = ${NOMBRE_COMUN_POR_DEFECTO})`}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-            />
-          </div>
+          {formatCOP(monto)}
+        </div>
 
-          <div>
-            <label htmlFor="comun-precio" className="mb-1.5 block text-xs font-medium text-zinc-400">
-              Precio (COP)
-            </label>
-            <input
-              id="comun-precio"
-              // `numeric` + `enterKeyHint` sacan el teclado de cifras de Android
-              // directamente, sin el salto por el alfabético.
-              inputMode="numeric"
-              enterKeyHint="done"
-              value={precio}
-              onChange={(e) => setPrecio(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") onCerrar();
-              }}
-              placeholder="0"
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-            />
-          </div>
-
-          <div className="flex gap-2.5 pt-1">
+        {/* Atajos de importe */}
+        <div className="mt-2.5 grid grid-cols-5 gap-1.5">
+          {MONTOS_COMUN.map((m) => (
             <button
+              key={m}
               type="button"
-              onClick={onCerrar}
-              className="h-12 flex-1 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
+              onClick={() => setPrecio(String(m))}
+              className="h-11 touch-manipulation rounded-lg border border-violet-500/30 bg-violet-500/10 text-xs font-semibold text-violet-200 hover:bg-violet-500/20 active:scale-95"
             >
-              Cancelar
+              {formatCOP(m)}
             </button>
-            <button
-              type="submit"
-              className="h-12 flex-1 rounded-lg bg-gradient-to-r from-violet-500 to-fuchsia-600 text-sm font-semibold text-white shadow-lg shadow-violet-500/30 transition-all active:scale-[0.98]"
-            >
-              Agregar
-            </button>
-          </div>
-        </form>
+          ))}
+        </div>
+
+        <div className="mt-2.5">
+          <TecladoNumerico onTecla={teclear} />
+        </div>
+
+        <div className="mt-4 flex gap-2.5">
+          <button
+            type="button"
+            onClick={onCerrar}
+            className="h-14 flex-1 touch-manipulation rounded-xl border border-zinc-700 text-sm font-medium text-zinc-300 hover:bg-zinc-800"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={agregar}
+            disabled={monto <= 0}
+            className="h-14 flex-[1.4] touch-manipulation rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 text-base font-semibold text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Agregar
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -921,6 +1101,15 @@ export default function PosPage() {
   // caja. Los resultados se DERIVAN de `termino`, no viven en estado.
   const [termino, setTermino] = useState("");
   const buscadorRef = useRef<BuscadorNombreHandle>(null);
+  // El buscador por nombre vive OCULTO tras el botón "Buscar por texto": un
+  // input de texto siempre visible es un toque accidental de distancia de
+  // levantar el teclado de Android en plena cola.
+  const [busquedaTextoAbierta, setBusquedaTextoAbierta] = useState(false);
+  // Confirmación al pulsar "Atrás" (triángulo de Android) sin modales abiertos.
+  const [salirAbierto, setSalirAbierto] = useState(false);
+  // Línea del carrito cuya cantidad se está fijando con el teclado táctil.
+  const [qtyEditando, setQtyEditando] = useState<LineaCarrito | null>(null);
+  const router = useRouter();
   const [carrito, setCarrito] = useState<LineaCarrito[]>([]);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [cobrando, setCobrando] = useState(false);
@@ -935,6 +1124,8 @@ export default function PosPage() {
   const [mixtoAbierto, setMixtoAbierto] = useState(false);
   const [montosMixto, setMontosMixto] = useState<Record<MetodoCaja, string>>(MONTOS_MIXTO_VACIO);
   const [recibidoMixto, setRecibidoMixto] = useState("");
+  // Casilla del desglose que está editando el teclado táctil en pantalla.
+  const [campoMixto, setCampoMixto] = useState<CampoMixto>("Efectivo");
   /**
    * Banner del cambio de la última venta en efectivo. NO se autodestruye: el
    * cajero cuenta el vuelto a su ritmo y lo tiene a la vista hasta que empieza
@@ -1142,6 +1333,14 @@ export default function PosPage() {
     buscadorRef.current?.limpiar();
   }, []);
 
+  /** Esconde el buscador por texto (y descarta su término) y vuelve al escáner. */
+  const cerrarBusquedaTexto = useCallback(() => {
+    setBusquedaTextoAbierta(false);
+    setTermino("");
+    soltarFoco();
+    inputRef.current?.focus();
+  }, []);
+
   // Carga las ventas del día para la tarjeta "Vendido hoy". Solo si quien cobra
   // es el dueño: al empleado no se le pinta la tarjeta, así que tampoco se
   // consulta (se re-ejecuta cuando `useRolSesion` confirma el rol).
@@ -1236,7 +1435,7 @@ export default function PosPage() {
   /**
    * Agrega UNA unidad del producto al carrito (escaneo o toque en el grid).
    * Para cantidades grandes no se repite el gesto: se teclea el total en el
-   * input de la línea del carrito (ver `fijarQty`).
+   * teclado de cantidad de la línea del carrito (ver `fijarQty`).
    *
    * UX proactiva de stock: nunca se pasa del disponible; si ya no cabe ni una
    * unidad más, lo dice en rojo y deja el carrito como estaba.
@@ -1287,7 +1486,7 @@ export default function PosPage() {
   }, []);
 
   /**
-   * Fija la cantidad EXACTA de una línea (input táctil del carrito): se teclea
+   * Fija la cantidad EXACTA de una línea (teclado táctil del carrito): se teclea
    * "12" en vez de pulsar + doce veces. Se acota al stock disponible y 0 quita
    * la línea, que es lo que el cajero espera al borrar el número.
    */
@@ -1315,6 +1514,21 @@ export default function PosPage() {
     [quitar],
   );
 
+  // Teclado de cantidad: abre <ModalCantidad> para la línea tocada.
+  const abrirCantidad = useCallback((linea: LineaCarrito) => {
+    setQtyEditando(linea);
+  }, []);
+  const cerrarCantidad = useCallback(() => {
+    setQtyEditando(null);
+  }, []);
+  const confirmarCantidad = useCallback(
+    (id: string | number, qty: number) => {
+      fijarQty(id, qty);
+      setQtyEditando(null);
+    },
+    [fijarQty],
+  );
+
   /** Alterna la línea seleccionada (para la tecla Supr). Identidad estable. */
   /**
    * Agrega desde el buscador y deja la caja lista para lo siguiente: limpia el
@@ -1325,6 +1539,10 @@ export default function PosPage() {
     (p: Producto) => {
       agregar(p);
       limpiarBusqueda();
+      // El buscador de texto se vuelve a esconder: la caja regresa al modo
+      // "solo escáner", sin inputs de texto a la vista.
+      setBusquedaTextoAbierta(false);
+      soltarFoco();
       inputRef.current?.focus();
     },
     [agregar, limpiarBusqueda],
@@ -1373,11 +1591,9 @@ export default function PosPage() {
     inputRef.current?.focus();
   }, []);
 
-  // Autofoco (y preselección) de la etiqueta al abrir el modal: así el cajero
-  // puede escribir "Señora del sombrero" de un tirón sin borrar el texto.
-  useEffect(() => {
-    if (pausaAbierta) etiquetaPausaRef.current?.select();
-  }, [pausaAbierta]);
+  // Sin autofoco en la etiqueta a propósito: ya trae un nombre por defecto
+  // ("Cuenta 2"…) y enfocarla levantaría el teclado de Android en cada pausa.
+  // Si el cajero quiere renombrarla, toca el campo (y ahí sí se preselecciona).
 
   /**
    * Aparca el carrito actual y deja la caja lista para el siguiente cliente.
@@ -1748,6 +1964,9 @@ export default function PosPage() {
       // servidor) ocurre detrás. El mensaje NO afirma todavía que se subió.
       setFeedback({ tone: "ok", msg: `${okMsg} Guardando…` });
       setCobrando(false);
+      // Venta cerrada: fuera cualquier foco que mantuviera el teclado de
+      // Android abierto; el escáner (inputMode="none") lo recupera sin él.
+      soltarFoco();
       inputRef.current?.focus();
 
       // ── SEGUNDO PLANO ─────────────────────────────────────────────────────
@@ -1881,11 +2100,7 @@ export default function PosPage() {
 
   /** Teclado numérico táctil: dígitos, "00", borrar y limpiar. */
   const teclearMonto = useCallback((tecla: string) => {
-    setRecibido((prev) => {
-      if (tecla === "back") return prev.slice(0, -1);
-      if (tecla === "clear") return "";
-      return (prev + tecla).replace(/^0+(?=\d)/, "").slice(0, 9);
-    });
+    setRecibido((prev) => aplicarTecla(prev, tecla));
   }, []);
 
   /**
@@ -1902,6 +2117,10 @@ export default function PosPage() {
     cobrar("Efectivo", pago);
   }, [cobrando, puedeCobrarEfectivo, montoRecibido, total, cobrar]);
 
+  // El monto recibido ya no es un input: con teclado USB se sigue tecleando
+  // (dígitos, Retroceso, Enter cobra, Escape cierra) sin enfocar nada.
+  useTecladoFisico(efectivoAbierto, teclearMonto, confirmarEfectivo, cerrarEfectivo);
+
   // ── Cobro fraccionado / mixto (desglose por medio de pago) ──────────────────
 
   /** Abre el desglose con las casillas limpias y todo el total por repartir. */
@@ -1912,6 +2131,7 @@ export default function PosPage() {
     }
     setMontosMixto(MONTOS_MIXTO_VACIO);
     setRecibidoMixto("");
+    setCampoMixto("Efectivo");
     setMixtoAbierto(true);
   }, [carrito.length]);
 
@@ -1922,13 +2142,28 @@ export default function PosPage() {
     inputRef.current?.focus();
   }, []);
 
-  /** Escribe el importe de un medio (solo dígitos, tope de 9 cifras). */
-  const setMontoMixto = useCallback((metodo: MetodoCaja, valor: string) => {
-    setMontosMixto((prev) => ({
-      ...prev,
-      [metodo]: valor.replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 9),
-    }));
-  }, []);
+  /**
+   * Casilla que recibe las teclas del teclado táctil del desglose. Si era la de
+   * "billetes recibidos" y el tramo en efectivo desapareció (ya no se pinta),
+   * las teclas vuelven a la casilla de Efectivo.
+   */
+  const campoActivoMixto: CampoMixto =
+    campoMixto === "recibido" && efectivoMixto === 0 ? "Efectivo" : campoMixto;
+
+  /** Teclado táctil (y físico) del desglose: escribe en la casilla activa. */
+  const teclearMixto = useCallback(
+    (tecla: string) => {
+      if (campoActivoMixto === "recibido") {
+        setRecibidoMixto((prev) => aplicarTecla(prev, tecla));
+        return;
+      }
+      setMontosMixto((prev) => ({
+        ...prev,
+        [campoActivoMixto]: aplicarTecla(prev[campoActivoMixto], tecla),
+      }));
+    },
+    [campoActivoMixto],
+  );
 
   /**
    * Vuelca en un medio TODO lo que queda por repartir (botón "Resto"). Es el
@@ -1998,6 +2233,9 @@ export default function PosPage() {
     total,
     cobrar,
   ]);
+
+  // Sin inputs en el desglose: el teclado USB escribe en la casilla activa.
+  useTecladoFisico(mixtoAbierto, teclearMixto, confirmarMixto, cerrarMixto);
 
   /**
    * Sincronización MANUAL (botón de la barra de estado). A diferencia del auto-sync
@@ -2161,10 +2399,139 @@ export default function PosPage() {
     inputRef.current?.focus();
   }, []);
 
+  // ── Teclado virtual de Android: foco bajo control ───────────────────────────
+
+  /**
+   * ¿Hay algún modal del POS a la vista? Al abrir o cerrar cualquiera de ellos
+   * se suelta el foco (`blur`) para que ningún input que lo conservara —el
+   * buscador, la cantidad de una línea— deje el teclado de Android encima.
+   */
+  const hayModal =
+    comunAbierto ||
+    efectivoAbierto ||
+    mixtoAbierto ||
+    pausaAbierta ||
+    selectorAbierto ||
+    camaraAbierta ||
+    salirAbierto ||
+    qtyEditando !== null ||
+    ticket !== null;
+
+  useEffect(() => {
+    soltarFoco();
+    // Sin modal, el foco vuelve al escáner: tiene `inputMode="none"`, así que
+    // el lector USB/Bluetooth sigue tecleando ahí sin levantar el teclado.
+    if (!hayModal) inputRef.current?.focus();
+  }, [hayModal]);
+
+  // ── Botón "Atrás" de Android (triángulo) ─────────────────────────────────────
+
+  /**
+   * Estado vigente para el listener de `popstate`, que se registra UNA vez.
+   * Leer refs evita re-registrarlo (y re-empujar historial) en cada render.
+   */
+  const modalesRef = useRef({
+    comunAbierto,
+    efectivoAbierto,
+    mixtoAbierto,
+    pausaAbierta,
+    selectorAbierto,
+    camaraAbierta,
+    salirAbierto,
+    ticketAbierto: ticket !== null,
+    busquedaTextoAbierta,
+    cantidadAbierta: qtyEditando !== null,
+  });
+  useEffect(() => {
+    modalesRef.current = {
+      comunAbierto,
+      efectivoAbierto,
+      mixtoAbierto,
+      pausaAbierta,
+      selectorAbierto,
+      camaraAbierta,
+      salirAbierto,
+      ticketAbierto: ticket !== null,
+      busquedaTextoAbierta,
+      cantidadAbierta: qtyEditando !== null,
+    };
+  });
+  const cerradoresRef = useRef({
+    cerrarComun,
+    cerrarEfectivo,
+    cerrarMixto,
+    cerrarPausa,
+    cerrarTicket,
+    cerrarBusquedaTexto,
+  });
+  useEffect(() => {
+    cerradoresRef.current = {
+      cerrarComun,
+      cerrarEfectivo,
+      cerrarMixto,
+      cerrarPausa,
+      cerrarTicket,
+      cerrarBusquedaTexto,
+    };
+  });
+  // true mientras salimos a propósito: el `popstate` resultante no se intercepta.
+  const saliendoRef = useRef(false);
+
+  /**
+   * Guardia de historial: una entrada extra (misma URL) encima del POS. El
+   * "Atrás" de Android la consume y dispara `popstate`; la reponemos al
+   * instante y decidimos: si hay un modal, se cierra; si no, se pregunta antes
+   * de abandonar la caja. Next.js integra `history.pushState` nativo con su
+   * router, así que la entrada extra no provoca navegación ni recarga.
+   */
+  useEffect(() => {
+    window.history.pushState(window.history.state, "");
+
+    const onPopState = () => {
+      if (saliendoRef.current) return;
+      window.history.pushState(window.history.state, "");
+      soltarFoco();
+
+      const m = modalesRef.current;
+      const c = cerradoresRef.current;
+      if (m.salirAbierto) return setSalirAbierto(false);
+      if (m.camaraAbierta) return setCamaraAbierta(false);
+      if (m.ticketAbierto) return c.cerrarTicket();
+      if (m.cantidadAbierta) return setQtyEditando(null);
+      if (m.efectivoAbierto) return c.cerrarEfectivo();
+      if (m.mixtoAbierto) return c.cerrarMixto();
+      if (m.comunAbierto) return c.cerrarComun();
+      if (m.pausaAbierta) return c.cerrarPausa();
+      if (m.selectorAbierto) return setSelectorAbierto(false);
+      if (m.busquedaTextoAbierta) return c.cerrarBusquedaTexto();
+      setSalirAbierto(true);
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  /** "Sí, salir": deshace la guardia y vuelve a la pantalla anterior al POS. */
+  const confirmarSalir = useCallback(() => {
+    saliendoRef.current = true;
+    setSalirAbierto(false);
+    // -2 = la guardia + la propia entrada del POS.
+    window.history.go(-2);
+    // Si el POS fue la primera página de la pestaña (PWA abierta directo en
+    // caja), no hay a dónde volver: salimos al inicio del ERP.
+    setTimeout(() => {
+      if (window.location.pathname.startsWith("/dashboard/pos")) router.replace("/");
+    }, 400);
+  }, [router]);
+
   // ── Render ───────────────────────────────────────────────────────────────────
 
   return (
-    <PageShell title="Punto de Venta" subtitle="Caja rápida · Escanea, cobra y descuenta inventario">
+    <PageShell
+      title="Punto de Venta"
+      subtitle="Caja rápida · Escanea, cobra y descuenta inventario"
+      hideSearch
+    >
       {/* ── Banner del cambio (anclado) ──
           Se pinta al confirmar el cobro y SE QUEDA: sobrevive al vaciado del
           carrito, no caduca por tiempo y viaja pegado bajo la barra superior
@@ -2309,6 +2676,8 @@ export default function PosPage() {
                 <BarcodeScanner
                   ref={inputRef}
                   empresaId={empresaId}
+                  // Lector USB/Bluetooth sin teclado táctil de Android encima.
+                  inputMode="none"
                   onScan={agregar}
                   onNotFound={onCodigoNoEncontrado}
                   onError={onErrorEscaner}
@@ -2334,13 +2703,25 @@ export default function PosPage() {
                 Para el producto a granel o el que llega sin etiqueta legible.
                 Lee del MISMO índice en RAM que el escáner: cero red, cero
                 IndexedDB. 150 ms de debounce y 15 filas como tope. */}
-            <BuscadorNombre
-              ref={buscadorRef}
-              resultados={resultados}
-              mostrarLista={termino.length >= 2}
-              onTermino={setTermino}
-              onAgregar={agregarDesdeBusqueda}
-            />
+            {busquedaTextoAbierta ? (
+              <BuscadorNombre
+                ref={buscadorRef}
+                resultados={resultados}
+                mostrarLista={termino.length >= 2}
+                onTermino={setTermino}
+                onAgregar={agregarDesdeBusqueda}
+                onCerrar={cerrarBusquedaTexto}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setBusquedaTextoAbierta(true)}
+                className="mt-2 inline-flex touch-manipulation items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden />
+                Buscar por texto
+              </button>
+            )}
 
             {/* Artículo común: ítem suelto sin inventario (botón grande táctil). */}
             <button
@@ -2518,7 +2899,7 @@ export default function PosPage() {
             seleccionado={seleccionado}
             onSeleccionar={seleccionar}
             onCambiarQty={cambiarQty}
-            onFijarQty={fijarQty}
+            onEditarQty={abrirCantidad}
             onQuitar={quitar}
           />
 
@@ -2653,6 +3034,17 @@ export default function PosPage() {
         <ModalArticuloComun onCerrar={cerrarComun} onConfirmar={confirmarComun} />
       )}
 
+      {/* ── Modal: Cantidad de una línea (teclado táctil) ──
+          `key` = línea: tocar otra línea remonta el modal con su buffer vacío. */}
+      {qtyEditando && (
+        <ModalCantidad
+          key={String(qtyEditando.id)}
+          linea={qtyEditando}
+          onCerrar={cerrarCantidad}
+          onConfirmar={confirmarCantidad}
+        />
+      )}
+
       {/* ── Modal: Poner la cuenta en espera ──
           Solo pide una etiqueta para reconocerla después ("Mesa 3", "Señor de
           la gorra"). El carrito no se cobra ni toca inventario: se aparca. */}
@@ -2692,6 +3084,7 @@ export default function PosPage() {
               <input
                 id="pausa-etiqueta"
                 ref={etiquetaPausaRef}
+                onFocus={(e) => e.currentTarget.select()}
                 value={etiquetaPausa}
                 onChange={(e) => setEtiquetaPausa(e.target.value)}
                 placeholder="Ej. Mesa 3, señora del sombrero…"
@@ -2759,18 +3152,20 @@ export default function PosPage() {
             </div>
 
             {/* Monto recibido */}
-            <label htmlFor="efectivo-recibido" className="mt-4 mb-1.5 block text-xs font-medium text-zinc-400">
+            {/* Display visual (NO es un input): lo controlan solo los billetes
+                rápidos y el teclado táctil, así que Android no saca su teclado. */}
+            <p id="efectivo-recibido-label" className="mt-4 mb-1.5 block text-xs font-medium text-zinc-400">
               Monto recibido
-            </label>
-            <input
-              id="efectivo-recibido"
-              autoFocus
-              inputMode="numeric"
-              value={recibido ? formatCOP(montoRecibido) : ""}
-              onChange={(e) => setRecibido(e.target.value.replace(/\D/g, "").slice(0, 9))}
-              placeholder="$ 0"
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3 text-right text-3xl font-bold tabular-nums text-emerald-300 placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-            />
+            </p>
+            <div
+              aria-labelledby="efectivo-recibido-label"
+              aria-live="polite"
+              className={`w-full rounded-xl border border-emerald-500/40 bg-zinc-950 px-4 py-3 text-right text-3xl font-bold tabular-nums ${
+                recibido ? "text-emerald-300" : "text-zinc-600"
+              }`}
+            >
+              {formatCOP(montoRecibido)}
+            </div>
 
             {/* Montos rápidos + importe exacto */}
             <div className="mt-2.5 grid grid-cols-5 gap-2">
@@ -2779,7 +3174,7 @@ export default function PosPage() {
                   key={m}
                   type="button"
                   onClick={() => setRecibido(String(m))}
-                  className="h-12 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-sm font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/20 active:scale-95"
+                  className="h-12 touch-manipulation rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-sm font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/20 active:scale-95"
                 >
                   ${m / 1000}k
                 </button>
@@ -2794,28 +3189,9 @@ export default function PosPage() {
               </button>
             </div>
 
-            {/* Teclado numérico táctil */}
-            <div className="mt-2.5 grid grid-cols-3 gap-2">
-              {["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0"].map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => teclearMonto(t)}
-                  className="h-14 rounded-lg border border-zinc-800 bg-zinc-950 text-xl font-semibold text-zinc-100 transition-colors hover:bg-zinc-800 active:scale-95"
-                >
-                  {t}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => teclearMonto("back")}
-                onDoubleClick={() => teclearMonto("clear")}
-                aria-label="Borrar último dígito"
-                title="Borrar (doble toque: limpiar)"
-                className="flex h-14 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-xl text-zinc-300 transition-colors hover:bg-red-500/10 hover:text-red-400 active:scale-95"
-              >
-                <Delete className="h-5 w-5" aria-hidden />
-              </button>
+            {/* Teclado numérico táctil (compartido con "Artículo común") */}
+            <div className="mt-2.5">
+              <TecladoNumerico onTecla={teclearMonto} />
             </div>
 
             {/* Cambio en tiempo real */}
@@ -2932,15 +3308,22 @@ export default function PosPage() {
                         Resto
                       </button>
                     </div>
-                    <input
+                    {/* Display tocable (NO es un input): al tocarlo, el
+                        teclado táctil de abajo pasa a escribir en este medio. */}
+                    <button
                       id={`mixto-${m.id}`}
-                      inputMode="numeric"
-                      autoComplete="off"
-                      value={valor ? formatCOP(monto) : ""}
-                      onChange={(e) => setMontoMixto(m.id, e.target.value)}
-                      placeholder="$ 0"
-                      className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-right text-xl font-bold tabular-nums text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
-                    />
+                      type="button"
+                      onClick={() => setCampoMixto(m.id)}
+                      aria-pressed={campoActivoMixto === m.id}
+                      aria-label={`Monto en ${m.label}: ${formatCOP(monto)}. Toca para editarlo`}
+                      className={`mt-1.5 w-full touch-manipulation rounded-lg border bg-zinc-950 px-3 py-2 text-right text-xl font-bold tabular-nums ${
+                        campoActivoMixto === m.id
+                          ? "border-violet-500 ring-1 ring-violet-500"
+                          : "border-zinc-800"
+                      } ${valor ? "text-zinc-100" : "text-zinc-600"}`}
+                    >
+                      {formatCOP(monto)}
+                    </button>
                   </div>
                 );
               })}
@@ -2984,17 +3367,27 @@ export default function PosPage() {
                 >
                   Billetes recibidos para los {formatCOP(efectivoMixto)} en efectivo
                 </label>
-                <input
+                <button
                   id="mixto-recibido"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={recibidoMixto ? formatCOP(Number(recibidoMixto.replace(/\D/g, "")) || 0) : ""}
-                  onChange={(e) =>
-                    setRecibidoMixto(e.target.value.replace(/\D/g, "").slice(0, 9))
-                  }
-                  placeholder={`$ ${efectivoMixto.toLocaleString("es-CO")} (pago justo)`}
-                  className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-right text-lg font-bold tabular-nums text-emerald-300 placeholder:text-xs placeholder:font-normal placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                />
+                  type="button"
+                  onClick={() => setCampoMixto("recibido")}
+                  aria-pressed={campoActivoMixto === "recibido"}
+                  className={`mt-1.5 w-full touch-manipulation rounded-lg border bg-zinc-950 px-3 py-2 text-right tabular-nums ${
+                    campoActivoMixto === "recibido"
+                      ? "border-emerald-500 ring-1 ring-emerald-500"
+                      : "border-zinc-800"
+                  }`}
+                >
+                  {recibidoMixto ? (
+                    <span className="text-lg font-bold text-emerald-300">
+                      {formatCOP(Number(recibidoMixto) || 0)}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-zinc-600">
+                      {formatCOP(efectivoMixto)} (pago justo) · toca para teclear
+                    </span>
+                  )}
+                </button>
                 <div className="mt-2 flex items-baseline justify-between text-sm">
                   <span className={cambioMixto < 0 ? "text-amber-300" : "text-emerald-300"}>
                     {cambioMixto < 0 ? "Faltan billetes" : "Cambio a entregar"}
@@ -3009,6 +3402,12 @@ export default function PosPage() {
                 </div>
               </div>
             )}
+
+            {/* Teclado táctil: escribe en la casilla resaltada (toca otra
+                casilla para cambiar de medio). */}
+            <div className="mt-3">
+              <TecladoNumerico onTecla={teclearMixto} />
+            </div>
 
             <div className="mt-4 flex gap-2.5">
               <button
@@ -3086,7 +3485,9 @@ export default function PosPage() {
             ) : (
               <>
                 <input
-                  autoFocus
+                  // Sin autoFocus: abrir el selector no debe levantar el
+                  // teclado de Android; se elige tocando la lista y solo se
+                  // escribe si el cajero toca el buscador.
                   value={buscarCliente}
                   onChange={(e) => setBuscarCliente(e.target.value)}
                   onKeyDown={(e) => {
@@ -3133,6 +3534,50 @@ export default function PosPage() {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal: confirmación al pulsar "Atrás" (triángulo de Android) ── */}
+      {salirAbierto && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="salir-titulo"
+          onClick={() => setSalirAbierto(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-violet-500/30 bg-zinc-900 p-6 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-violet-500/15 text-violet-300">
+              <LogOut className="h-6 w-6" aria-hidden />
+            </span>
+            <h3 id="salir-titulo" className="mt-3 text-lg font-semibold text-zinc-100">
+              ¿Quieres salir o cerrar sesión?
+            </h3>
+            <p className="mt-1 text-xs text-zinc-500">
+              {carrito.length > 0
+                ? "La cuenta en curso se conserva y la encontrarás al volver a la caja."
+                : "Saldrás del punto de venta."}
+            </p>
+            <div className="mt-5 grid grid-cols-1 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setSalirAbierto(false)}
+                className="h-16 touch-manipulation rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 text-base font-semibold text-white active:scale-[0.98]"
+              >
+                No, quedarme
+              </button>
+              <button
+                type="button"
+                onClick={confirmarSalir}
+                className="h-16 touch-manipulation rounded-xl border border-red-500/40 bg-red-500/10 text-base font-semibold text-red-300 hover:bg-red-500/20 active:scale-[0.98]"
+              >
+                Sí, salir
+              </button>
+            </div>
           </div>
         </div>
       )}
