@@ -815,9 +815,13 @@ function soltarFoco() {
  */
 const TecladoNumerico = memo(function TecladoNumerico({
   onTecla,
+  compacto = false,
 }: {
   onTecla: (tecla: string) => void;
+  /** Teclas de h-12 en vez de h-14 (modales que deben caber sin scroll). */
+  compacto?: boolean;
 }) {
+  const alto = compacto ? "h-12" : "h-14";
   return (
     <div className="grid grid-cols-3 gap-2">
       {TECLAS_NUMERICAS.map((t) => (
@@ -825,7 +829,7 @@ const TecladoNumerico = memo(function TecladoNumerico({
           key={t}
           type="button"
           onClick={() => onTecla(t)}
-          className="h-14 touch-manipulation rounded-lg border border-zinc-800 bg-zinc-950 text-xl font-semibold text-zinc-100 hover:bg-zinc-800 active:scale-95"
+          className={`${alto} touch-manipulation rounded-lg border border-zinc-800 bg-zinc-950 text-xl font-semibold text-zinc-100 hover:bg-zinc-800 active:scale-95`}
         >
           {t}
         </button>
@@ -836,7 +840,7 @@ const TecladoNumerico = memo(function TecladoNumerico({
         onDoubleClick={() => onTecla("clear")}
         aria-label="Borrar último dígito"
         title="Borrar (doble toque: limpiar)"
-        className="flex h-14 touch-manipulation items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-xl text-zinc-300 hover:bg-red-500/10 hover:text-red-400 active:scale-95"
+        className={`flex ${alto} touch-manipulation items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-xl text-zinc-300 hover:bg-red-500/10 hover:text-red-400 active:scale-95`}
       >
         <Delete className="h-5 w-5" aria-hidden />
       </button>
@@ -3351,7 +3355,7 @@ export default function PosPage() {
           onClick={cerrarMixto}
         >
           <form
-            className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-violet-500/30 bg-zinc-900 p-5 shadow-2xl"
+            className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-violet-500/30 bg-zinc-900 p-4 shadow-2xl md:max-w-4xl md:p-5"
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
@@ -3361,179 +3365,173 @@ export default function PosPage() {
               if (e.key === "Escape") cerrarMixto();
             }}
           >
-            <div className="flex items-baseline justify-between gap-3">
-              <h3 id="mixto-titulo" className="text-base font-semibold text-zinc-100">
-                Pago fraccionado
-              </h3>
-              <span className="text-xs text-zinc-500">
-                {unidades} und · {carrito.length} ítem{carrito.length === 1 ? "" : "s"}
-              </span>
-            </div>
-            <p className="mt-1 text-xs text-zinc-500">
-              Reparte el total entre los medios que use el cliente. Se cobra cuando la suma cuadra
-              exactamente.
-            </p>
+            {/* Dos columnas en horizontal (tablet 15" / PC): medios a la
+                izquierda, teclado + cobrar a la derecha, sin scroll. En
+                celular vertical cae a una sola columna con scroll. */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {/* ── Columna izquierda: total + medios + cuadre ── */}
+              <div className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 id="mixto-titulo" className="text-base font-semibold text-zinc-100">
+                    Pago fraccionado
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg font-bold tabular-nums text-zinc-50">
+                      Total: {formatCOP(total)}
+                    </span>
+                    <span className="rounded-full border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-400">
+                      {carrito.length} ítem{carrito.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                </div>
 
-            {/* Total a cobrar */}
-            <div className="mt-3 flex items-baseline justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-3">
-              <span className="text-sm text-zinc-400">Total de la venta</span>
-              <span className="text-2xl font-bold tabular-nums text-zinc-50">{formatCOP(total)}</span>
-            </div>
-
-            {/* Un importe por medio de caja */}
-            <div className="mt-4 space-y-2.5">
-              {METODOS.map((m) => {
-                const valor = montosMixto[m.id];
-                const monto = Number(valor.replace(/\D/g, "")) || 0;
-                return (
-                  <div
-                    key={m.id}
-                    className={`rounded-xl border px-3 py-2.5 transition-colors ${
-                      monto > 0 ? "border-violet-500/40 bg-violet-500/5" : "border-zinc-800 bg-zinc-950"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor={`mixto-${m.id}`}
-                        className="text-xs font-semibold text-zinc-300"
-                      >
-                        {m.label}
-                      </label>
+                {/* Un importe por medio de caja, en fila compacta */}
+                {METODOS.map((m) => {
+                  const valor = montosMixto[m.id];
+                  const monto = Number(valor.replace(/\D/g, "")) || 0;
+                  const activo = campoActivoMixto === m.id;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex items-center gap-3 rounded-xl border p-2.5 transition-colors ${
+                        activo
+                          ? "border-violet-400 bg-violet-500/10 ring-1 ring-violet-400"
+                          : monto > 0
+                            ? "border-violet-500/40 bg-violet-500/5"
+                            : "border-zinc-800 bg-zinc-950"
+                      }`}
+                    >
+                      <div className="flex shrink-0 flex-col items-start gap-1">
+                        <label
+                          htmlFor={`mixto-${m.id}`}
+                          className="text-xs font-semibold text-zinc-300"
+                        >
+                          {m.label}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => asignarRestoMixto(m.id)}
+                          title={`Asignar a ${m.label} todo lo que falta por repartir`}
+                          className="touch-manipulation rounded-md border border-violet-500/30 px-2.5 py-1 text-[11px] font-semibold text-violet-300 transition-colors hover:bg-violet-500/10"
+                        >
+                          Resto
+                        </button>
+                      </div>
+                      {/* Display tocable (NO es un input): al tocarlo, el
+                          teclado táctil pasa a escribir en este medio. */}
                       <button
+                        id={`mixto-${m.id}`}
                         type="button"
-                        onClick={() => asignarRestoMixto(m.id)}
-                        title={`Asignar a ${m.label} todo lo que falta por repartir`}
-                        className="rounded-md border border-violet-500/30 px-2 py-0.5 text-[11px] font-semibold text-violet-300 transition-colors hover:bg-violet-500/10"
+                        onClick={() => setCampoMixto(m.id)}
+                        aria-pressed={activo}
+                        aria-label={`Monto en ${m.label}: ${formatCOP(monto)}. Toca para editarlo`}
+                        className={`min-w-0 flex-1 touch-manipulation self-stretch rounded-lg border bg-zinc-950 px-3 text-right text-2xl font-bold tabular-nums ${
+                          activo ? "border-violet-500" : "border-zinc-800"
+                        } ${valor ? "text-zinc-100" : "text-zinc-600"}`}
                       >
-                        Resto
+                        {formatCOP(monto)}
                       </button>
                     </div>
-                    {/* Display tocable (NO es un input): al tocarlo, el
-                        teclado táctil de abajo pasa a escribir en este medio. */}
-                    <button
-                      id={`mixto-${m.id}`}
-                      type="button"
-                      onClick={() => setCampoMixto(m.id)}
-                      aria-pressed={campoActivoMixto === m.id}
-                      aria-label={`Monto en ${m.label}: ${formatCOP(monto)}. Toca para editarlo`}
-                      className={`mt-1.5 w-full touch-manipulation rounded-lg border bg-zinc-950 px-3 py-2 text-right text-xl font-bold tabular-nums ${
-                        campoActivoMixto === m.id
-                          ? "border-violet-500 ring-1 ring-violet-500"
-                          : "border-zinc-800"
-                      } ${valor ? "text-zinc-100" : "text-zinc-600"}`}
-                    >
-                      {formatCOP(monto)}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
 
-            {/* Cuadre en vivo: cuánto falta o cuánto sobra */}
-            <div
-              className={`mt-3 flex items-baseline justify-between rounded-xl border px-4 py-3 ${
-                restanteMixto === 0
-                  ? "border-emerald-500/40 bg-emerald-500/10"
-                  : "border-amber-500/30 bg-amber-500/10"
-              }`}
-            >
-              <span
-                className={`text-sm font-medium ${
-                  restanteMixto === 0 ? "text-emerald-300" : "text-amber-300"
-                }`}
-              >
-                {restanteMixto === 0
-                  ? "Desglose cuadrado"
-                  : restanteMixto > 0
-                    ? "Falta por repartir"
-                    : "Asignado de más"}
-              </span>
-              <span
-                className={`text-2xl font-bold tabular-nums ${
-                  restanteMixto === 0 ? "text-emerald-300" : "text-amber-300"
-                }`}
-              >
-                {formatCOP(Math.abs(restanteMixto))}
-              </span>
-            </div>
-
-            {/* Vuelto del tramo en efectivo: solo aparece si hay billetes de por
-                medio. Vacío = el cliente paga esa porción justa. */}
-            {efectivoMixto > 0 && (
-              <div className="mt-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2.5">
-                <label
-                  htmlFor="mixto-recibido"
-                  className="block text-xs font-medium text-emerald-300/90"
-                >
-                  Billetes recibidos para los {formatCOP(efectivoMixto)} en efectivo
-                </label>
-                <button
-                  id="mixto-recibido"
-                  type="button"
-                  onClick={() => setCampoMixto("recibido")}
-                  aria-pressed={campoActivoMixto === "recibido"}
-                  className={`mt-1.5 w-full touch-manipulation rounded-lg border bg-zinc-950 px-3 py-2 text-right tabular-nums ${
-                    campoActivoMixto === "recibido"
-                      ? "border-emerald-500 ring-1 ring-emerald-500"
-                      : "border-zinc-800"
+                {/* Cuadre en vivo: cuánto falta o cuánto sobra */}
+                <div
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
+                    restanteMixto === 0
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                      : "border-amber-500/30 bg-amber-500/10 text-amber-300"
                   }`}
                 >
-                  {recibidoMixto ? (
-                    <span className="text-lg font-bold text-emerald-300">
-                      {formatCOP(Number(recibidoMixto) || 0)}
+                  {restanteMixto === 0 ? (
+                    <span className="flex items-center gap-1.5 text-sm font-semibold">
+                      <CheckCircle2 className="h-4 w-4" aria-hidden />
+                      Desglose cuadrado
                     </span>
                   ) : (
-                    <span className="text-xs text-zinc-600">
-                      {formatCOP(efectivoMixto)} (pago justo) · toca para teclear
-                    </span>
+                    <>
+                      <span className="text-sm font-medium">
+                        {restanteMixto > 0 ? "Falta:" : "Sobra:"}
+                      </span>
+                      <span className="text-lg font-bold tabular-nums">
+                        {formatCOP(Math.abs(restanteMixto))}
+                      </span>
+                    </>
                   )}
-                </button>
-                <div className="mt-2 flex items-baseline justify-between text-sm">
-                  <span className={cambioMixto < 0 ? "text-amber-300" : "text-emerald-300"}>
-                    {cambioMixto < 0 ? "Faltan billetes" : "Cambio a entregar"}
-                  </span>
-                  <span
-                    className={`font-bold tabular-nums ${
-                      cambioMixto < 0 ? "text-amber-300" : "text-emerald-300"
-                    }`}
-                  >
-                    {formatCOP(Math.abs(cambioMixto))}
-                  </span>
                 </div>
               </div>
-            )}
 
-            {/* Teclado táctil: escribe en la casilla resaltada (toca otra
-                casilla para cambiar de medio). */}
-            <div className="mt-3">
-              <TecladoNumerico onTecla={teclearMixto} />
+              {/* ── Columna derecha: teclado + cambio + cobrar ── */}
+              <div className="flex flex-col gap-2.5">
+                {/* Teclado táctil: escribe en la casilla resaltada. */}
+                <TecladoNumerico onTecla={teclearMixto} compacto />
+
+                {/* Vuelto del tramo en efectivo: solo si hay billetes de por
+                    medio. Vacío = el cliente paga esa porción justa. */}
+                {efectivoMixto > 0 && (
+                  <div className="flex items-stretch gap-2">
+                    <button
+                      id="mixto-recibido"
+                      type="button"
+                      onClick={() => setCampoMixto("recibido")}
+                      aria-pressed={campoActivoMixto === "recibido"}
+                      aria-label={`Billetes recibidos para los ${formatCOP(efectivoMixto)} en efectivo. Toca para teclear`}
+                      className={`flex min-w-0 flex-1 touch-manipulation items-center justify-between gap-2 rounded-lg border bg-zinc-950 px-3 py-2 ${
+                        campoActivoMixto === "recibido"
+                          ? "border-emerald-500 ring-1 ring-emerald-500"
+                          : "border-zinc-800"
+                      }`}
+                    >
+                      <span className="text-xs font-medium text-emerald-300/90">
+                        Billetes recibidos
+                      </span>
+                      <span
+                        className={`truncate text-base font-bold tabular-nums ${
+                          recibidoMixto ? "text-emerald-300" : "text-zinc-600"
+                        }`}
+                      >
+                        {formatCOP(recibidoMixto ? Number(recibidoMixto) || 0 : efectivoMixto)}
+                      </span>
+                    </button>
+                    <div
+                      className={`flex shrink-0 flex-col items-end justify-center rounded-lg border px-3 ${
+                        cambioMixto < 0
+                          ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
+                          : "border-emerald-500/25 bg-emerald-500/5 text-emerald-300"
+                      }`}
+                    >
+                      <span className="text-[11px] leading-tight">
+                        {cambioMixto < 0 ? "Faltan billetes" : "Cambio"}
+                      </span>
+                      <span className="text-base font-bold tabular-nums leading-tight">
+                        {formatCOP(Math.abs(cambioMixto))}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-auto flex gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={cerrarMixto}
+                    className="h-14 flex-1 touch-manipulation rounded-xl border border-zinc-700 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!puedeCobrarMixto || cobrando}
+                    className="h-14 flex-[1.4] touch-manipulation rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 text-base font-semibold text-white shadow-lg shadow-violet-500/30 transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {cobrando
+                      ? "Cobrando…"
+                      : pagosMixto.length > 1
+                        ? `Cobrar en ${pagosMixto.length} medios`
+                        : "Cobrar"}
+                  </button>
+                </div>
+              </div>
             </div>
-
-            <div className="mt-4 flex gap-2.5">
-              <button
-                type="button"
-                onClick={cerrarMixto}
-                className="h-14 flex-1 rounded-xl border border-zinc-700 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={!puedeCobrarMixto || cobrando}
-                className="h-14 flex-[1.4] rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 text-base font-semibold text-white shadow-lg shadow-violet-500/30 transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {cobrando
-                  ? "Cobrando…"
-                  : pagosMixto.length > 1
-                    ? `Cobrar en ${pagosMixto.length} medios`
-                    : "Cobrar"}
-              </button>
-            </div>
-
-            <p className="mt-3 text-[11px] leading-relaxed text-zinc-500">
-              El desglose se guarda con la venta y sale impreso en la factura, y cada importe suma al
-              medio que le corresponde en el arqueo del día.
-            </p>
           </form>
         </div>
       )}
