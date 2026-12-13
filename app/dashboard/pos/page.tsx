@@ -45,6 +45,7 @@ import { enqueueVenta } from "../../lib/offline/outbox";
 import { useOffline } from "../../lib/offline/useOffline";
 import { useRolSesion } from "../../lib/useRol";
 import VentaDetalleModal from "../../components/VentaDetalleModal";
+import TouchQwertyKeyboard from "../../components/TouchQwertyKeyboard";
 import { buscarVentaPorFolio, type TicketEncontrado } from "../../lib/ventas";
 import {
   MAX_EN_ESPERA,
@@ -558,6 +559,9 @@ const BuscadorNombre = memo(
     ref: React.Ref<BuscadorNombreHandle>,
   ) {
     const [valor, setValor] = useState("");
+    // QWERTY propio visible al abrir; "Listo" lo esconde para ver resultados y
+    // tocar el campo lo vuelve a mostrar.
+    const [tecladoVisible, setTecladoVisible] = useState(true);
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const limpiar = useCallback(() => {
@@ -587,11 +591,14 @@ const BuscadorNombre = memo(
         <div className="flex gap-2">
           <input
             id="buscar-producto"
-            // Solo se monta cuando el cajero pide "Buscar por texto": ahí sí
-            // quiere escribir, así que el teclado se abre a propósito.
+            // `inputMode="none"`: Android NO saca su teclado; se escribe con el
+            // QWERTY propio de abajo. En PC el foco (autoFocus) deja teclear
+            // normal con el teclado físico.
             autoFocus
+            inputMode="none"
             value={valor}
             onChange={(e) => alEscribir(e.target.value)}
+            onClick={() => setTecladoVisible(true)}
             onKeyDown={(e) => {
               if (e.key === "Escape") onCerrar();
             }}
@@ -628,6 +635,15 @@ const BuscadorNombre = memo(
               </>
             )}
           </div>
+        )}
+        {tecladoVisible && (
+          <TouchQwertyKeyboard
+            value={valor}
+            onChange={alEscribir}
+            onClose={() => setTecladoVisible(false)}
+            onEscape={onCerrar}
+            className="mt-2"
+          />
         )}
       </div>
     );
@@ -981,7 +997,8 @@ const ModalCantidad = memo(function ModalCantidad({
  *
  * Ni un solo `<input>`: el importe se arma con el teclado numérico en pantalla
  * y los atajos de billete, así que el teclado QWERTY de Android jamás aparece.
- * El ítem entra al carrito como "Varios" y el modal se cierra en el mismo toque.
+ * El ítem entra como "Varios" salvo que se le ponga nombre con el QWERTY propio
+ * (botón "✎ Poner nombre" o tecleando letras en un teclado físico).
  *
  * El importe vive dentro del modal: teclear no repinta `PosPage`. Se monta al
  * abrirse (`{comunAbierto && …}`), así que siempre empieza en $ 0.
@@ -995,6 +1012,10 @@ const ModalArticuloComun = memo(function ModalArticuloComun({
 }) {
   const [precio, setPrecio] = useState("");
   const monto = Number(precio) || 0;
+  // Nombre opcional: vacío = entra como "Varios". Se escribe con el teclado
+  // QWERTY propio (nunca un <input>), así Android no saca el suyo.
+  const [nombre, setNombre] = useState("");
+  const [editandoNombre, setEditandoNombre] = useState(false);
 
   const teclear = useCallback((tecla: string) => {
     setPrecio((prev) => aplicarTecla(prev, tecla));
@@ -1002,10 +1023,34 @@ const ModalArticuloComun = memo(function ModalArticuloComun({
 
   const agregar = () => {
     if (monto <= 0) return;
-    onConfirmar(NOMBRE_COMUN, precio);
+    onConfirmar(nombre.trim() || NOMBRE_COMUN, precio);
   };
 
-  useTecladoFisico(true, teclear, agregar, onCerrar);
+  const cerrarNombre = useCallback(() => {
+    setNombre((n) => n.trim());
+    setEditandoNombre(false);
+  }, []);
+
+  // Mientras se escribe el nombre, el teclado físico es del QWERTY: dígitos y
+  // Backspace no deben tocar a la vez el importe.
+  useTecladoFisico(!editandoNombre, teclear, agregar, onCerrar);
+
+  // En PC, empezar a teclear letras abre el nombre sin tener que tocar nada.
+  useEffect(() => {
+    if (editandoNombre) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key.length !== 1 || !/\p{L}/u.test(e.key)) return;
+      e.preventDefault();
+      const letra = e.key;
+      setNombre((n) => (n === "" ? letra.toLocaleUpperCase("es") : n + letra.toLocaleLowerCase("es")));
+      setEditandoNombre(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editandoNombre]);
 
   return (
     <div
@@ -1020,15 +1065,51 @@ const ModalArticuloComun = memo(function ModalArticuloComun({
       onClick={onCerrar}
     >
       <div
-        className="w-full max-w-sm rounded-2xl border border-violet-500/25 bg-zinc-900 p-5"
+        className={`max-h-[95vh] w-full overflow-y-auto rounded-2xl border border-violet-500/25 bg-zinc-900 p-5 ${
+          editandoNombre ? "max-w-lg" : "max-w-sm"
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-baseline justify-between gap-3">
-          <h3 id="comun-titulo" className="text-base font-semibold text-zinc-100">
+        <div className="flex items-center justify-between gap-3">
+          <h3 id="comun-titulo" className="shrink-0 text-base font-semibold text-zinc-100">
             Artículo común
           </h3>
-          <span className="text-xs text-zinc-500">Entra como “{NOMBRE_COMUN}”</span>
+          {!editandoNombre && (
+            <button
+              type="button"
+              onClick={() => setEditandoNombre(true)}
+              title={`Sin nombre entra como “${NOMBRE_COMUN}”`}
+              className="min-w-0 touch-manipulation truncate rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              {nombre ? `✎ ${nombre}` : "✎ Poner nombre"}
+            </button>
+          )}
         </div>
+
+        {/* Nombre: display (un div, NO un input) + teclado QWERTY propio. */}
+        {editandoNombre && (
+          <div className="mt-3 space-y-2">
+            <div
+              aria-live="polite"
+              aria-label="Nombre del artículo"
+              className="flex h-12 items-center rounded-xl border border-violet-500/50 bg-zinc-950 px-4 text-lg text-zinc-100"
+            >
+              {nombre ? (
+                <span className="truncate">{nombre}</span>
+              ) : (
+                <span className="truncate text-zinc-500">{NOMBRE_COMUN}</span>
+              )}
+              <span className="ml-0.5 h-6 w-0.5 shrink-0 animate-pulse bg-violet-400" aria-hidden />
+            </div>
+            <TouchQwertyKeyboard
+              value={nombre}
+              onChange={setNombre}
+              onClose={cerrarNombre}
+              autoMayuscula
+              maxLength={40}
+            />
+          </div>
+        )}
 
         {/* Display del importe (no editable: lo controla el teclado táctil). */}
         <div
@@ -1038,23 +1119,29 @@ const ModalArticuloComun = memo(function ModalArticuloComun({
           {formatCOP(monto)}
         </div>
 
-        {/* Atajos de importe */}
-        <div className="mt-2.5 grid grid-cols-5 gap-1.5">
-          {MONTOS_COMUN.map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setPrecio(String(m))}
-              className="h-11 touch-manipulation rounded-lg border border-violet-500/30 bg-violet-500/10 text-xs font-semibold text-violet-200 hover:bg-violet-500/20 active:scale-95"
-            >
-              {formatCOP(m)}
-            </button>
-          ))}
-        </div>
+        {/* Calculadora del importe. Mientras se escribe el nombre se oculta:
+            dos teclados apilados no caben en una POS de 8" sin scroll. */}
+        {!editandoNombre && (
+          <>
+            {/* Atajos de importe */}
+            <div className="mt-2.5 grid grid-cols-5 gap-1.5">
+              {MONTOS_COMUN.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setPrecio(String(m))}
+                  className="h-11 touch-manipulation rounded-lg border border-violet-500/30 bg-violet-500/10 text-xs font-semibold text-violet-200 hover:bg-violet-500/20 active:scale-95"
+                >
+                  {formatCOP(m)}
+                </button>
+              ))}
+            </div>
 
-        <div className="mt-2.5">
-          <TecladoNumerico onTecla={teclear} />
-        </div>
+            <div className="mt-2.5">
+              <TecladoNumerico onTecla={teclear} />
+            </div>
+          </>
+        )}
 
         <div className="mt-4 flex gap-2.5">
           <button
@@ -1190,6 +1277,10 @@ export default function PosPage() {
   // Modal de búsqueda/selección de cliente + su término de filtro.
   const [selectorAbierto, setSelectorAbierto] = useState(false);
   const [buscarCliente, setBuscarCliente] = useState("");
+  // QWERTY propio del buscador de clientes: oculto al abrir (se elige tocando
+  // la lista) y visible al tocar el campo, que tiene `inputMode="none"`.
+  const [tecladoCliente, setTecladoCliente] = useState(false);
+  const clienteInputRef = useRef<HTMLInputElement>(null);
   // true si el módulo de clientes/fiados aún no se ha migrado en Supabase.
   const [faltaFiado, setFaltaFiado] = useState(false);
 
@@ -1877,6 +1968,7 @@ export default function PosPage() {
       // selector en vez de cobrar (el total se registraría "en el aire").
       if (metodo === "Fiado" && !clienteSel) {
         setFeedback({ tone: "error", msg: "Selecciona un cliente para registrar el fiado." });
+        setTecladoCliente(false);
         setSelectorAbierto(true);
         return;
       }
@@ -2424,6 +2516,13 @@ export default function PosPage() {
     if (!hayModal) inputRef.current?.focus();
   }, [hayModal]);
 
+  // Selector de clientes: su buscador tiene `inputMode="none"`, así que
+  // enfocarlo NO levanta el teclado de Android y en PC permite teclear de una.
+  // Va después del efecto anterior para ganarle al `soltarFoco()`.
+  useEffect(() => {
+    if (selectorAbierto) clienteInputRef.current?.focus();
+  }, [selectorAbierto]);
+
   // ── Botón "Atrás" de Android (triángulo) ─────────────────────────────────────
 
   /**
@@ -2940,6 +3039,7 @@ export default function PosPage() {
                   type="button"
                   onClick={() => {
                     setBuscarCliente("");
+                    setTecladoCliente(false);
                     setSelectorAbierto(true);
                   }}
                   className="rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold text-violet-200 transition-colors hover:bg-violet-500/20"
@@ -3485,11 +3585,15 @@ export default function PosPage() {
             ) : (
               <>
                 <input
-                  // Sin autoFocus: abrir el selector no debe levantar el
-                  // teclado de Android; se elige tocando la lista y solo se
-                  // escribe si el cajero toca el buscador.
+                  ref={clienteInputRef}
+                  // `inputMode="none"`: Android nunca saca su teclado aquí. Tocar
+                  // el campo despliega el QWERTY propio bajo la lista; en PC se
+                  // teclea directo (el campo se enfoca al abrir el selector).
+                  inputMode="none"
+                  autoComplete="off"
                   value={buscarCliente}
                   onChange={(e) => setBuscarCliente(e.target.value)}
+                  onClick={() => setTecladoCliente(true)}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") setSelectorAbierto(false);
                   }}
@@ -3497,7 +3601,7 @@ export default function PosPage() {
                   className="mt-4 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-3 text-base text-zinc-100 placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"
                 />
 
-                <div className="mt-3 flex-1 divide-y divide-zinc-800/70 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60">
+                <div className="mt-3 min-h-32 flex-1 divide-y divide-zinc-800/70 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60">
                   {clientes.length === 0 ? (
                     <p className="p-6 text-center text-sm text-zinc-500">
                       No hay clientes registrados. Créalos en la sección Clientes.
@@ -3532,6 +3636,16 @@ export default function PosPage() {
                     ))
                   )}
                 </div>
+
+                {tecladoCliente && (
+                  <TouchQwertyKeyboard
+                    value={buscarCliente}
+                    onChange={setBuscarCliente}
+                    onClose={() => setTecladoCliente(false)}
+                    onEscape={() => setSelectorAbierto(false)}
+                    className="mt-3 shrink-0"
+                  />
+                )}
               </>
             )}
           </div>
