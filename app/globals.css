@@ -319,3 +319,17 @@ body {
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
+
+/*
+ * Compatibilidad progresiva — Chrome 87–103 (Windows 7).
+ * Tailwind v4 mueve con la propiedad individual `translate:` (Chrome 104+). Sin
+ * ella, el menú lateral en móvil (-translate-x-full) y los modales/íconos
+ * centrados (-translate-x-1/2, -translate-y-1/2) quedan descolocados. Las
+ * utilidades de Tailwind siguen escribiendo --tw-translate-x/y, así que basta
+ * con traducirlas a `transform`. Un navegador moderno descarta el bloque entero.
+ */
+@supports not (translate: 0) {
+  [class*="translate-"] {
+    transform: translate(var(--tw-translate-x, 0), var(--tw-translate-y, 0));
+  }
+}
