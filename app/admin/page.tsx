@@ -8,7 +8,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { supabase } from "../lib/auth";
+import { useRouter } from "next/navigation";
+import { clearSession, supabase } from "../lib/auth";
 
 /**
  * Panel de superadministrador (/admin).
@@ -49,6 +50,22 @@ export default function AdminPage() {
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
+  const [aEliminar, setAEliminar] = useState<Empresa | null>(null);
+  const [saliendo, setSaliendo] = useState(false);
+  const router = useRouter();
+
+  async function cerrarSesion() {
+    setSaliendo(true);
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // Ignorar: igual limpiamos la sesión local.
+    }
+    // Igual que el dashboard: borra cookies de sesión/rol y cachés del tenant.
+    clearSession();
+    router.push("/login");
+    router.refresh();
+  }
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -92,13 +109,22 @@ export default function AdminPage() {
   return (
     <div className="min-h-screen bg-black px-4 py-10 text-zinc-100">
       <div className="mx-auto w-full max-w-5xl space-y-10">
-        <header className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold tracking-tight">
-            <span className="bg-gradient-to-r from-violet-400 to-fuchsia-400 bg-clip-text text-transparent">
-              Superadministrador
-            </span>
-          </h1>
-          <p className="text-sm text-zinc-500">Gestiona las empresas de la plataforma</p>
+        <header className="flex items-start justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              <span className="bg-gradient-to-r from-violet-400 to-fuchsia-400 bg-clip-text text-transparent">
+                Superadministrador
+              </span>
+            </h1>
+            <p className="text-sm text-zinc-500">Gestiona las empresas de la plataforma</p>
+          </div>
+          <button
+            onClick={cerrarSesion}
+            disabled={saliendo}
+            className="shrink-0 rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-300 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 disabled:opacity-60"
+          >
+            {saliendo ? "Saliendo…" : "Cerrar sesión"}
+          </button>
         </header>
 
         <NuevaEmpresaForm onCreada={cargar} />
@@ -162,12 +188,26 @@ export default function AdminPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => toggleEstado(e)}
-                          className="rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-900"
-                        >
-                          {e.estado === "SUSPENDIDO" ? "Activar" : "Suspender"}
-                        </button>
+                        <div className="flex justify-end gap-2">
+                          <button
+                            onClick={() => toggleEstado(e)}
+                            className="rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-900"
+                          >
+                            {e.estado === "SUSPENDIDO" ? "Activar" : "Suspender"}
+                          </button>
+                          <button
+                            onClick={() => setAEliminar(e)}
+                            disabled={e.estado !== "SUSPENDIDO"}
+                            title={
+                              e.estado === "SUSPENDIDO"
+                                ? "Eliminar empresa y todos sus datos"
+                                : "Suspende la empresa para poder eliminarla"
+                            }
+                            className="rounded-lg border border-rose-500/30 px-3 py-1.5 text-xs text-rose-400 hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:text-zinc-600 disabled:hover:bg-transparent"
+                          >
+                            Eliminar
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -176,6 +216,103 @@ export default function AdminPage() {
             </table>
           </div>
         </section>
+      </div>
+
+      {aEliminar && (
+        <EliminarEmpresaModal
+          empresa={aEliminar}
+          onCancel={() => setAEliminar(null)}
+          onEliminada={() => {
+            setEmpresas((prev) => prev.filter((x) => x.id !== aEliminar.id));
+            setAEliminar(null);
+            cargar();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Modal de confirmación de borrado ─────────────────────────────────────────
+function EliminarEmpresaModal({
+  empresa,
+  onCancel,
+  onEliminada,
+}: {
+  empresa: Empresa;
+  onCancel: () => void;
+  onEliminada: () => void;
+}) {
+  const [borrando, setBorrando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const nombre = empresa.nombre?.trim() || "(sin nombre)";
+
+  useEffect(() => {
+    function onKey(ev: KeyboardEvent) {
+      if (ev.key === "Escape" && !borrando) onCancel();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [borrando, onCancel]);
+
+  async function confirmar() {
+    setBorrando(true);
+    setError(null);
+    try {
+      const res = await apiFetch("/api/admin/empresas", {
+        method: "DELETE",
+        body: JSON.stringify({ empresaId: empresa.id }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(json.error ?? "No se pudo eliminar la empresa.");
+      onEliminada();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo eliminar la empresa.");
+      setBorrando(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4 backdrop-blur-sm"
+      onClick={() => !borrando && onCancel()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="eliminar-empresa-titulo"
+        onClick={(ev) => ev.stopPropagation()}
+        className="w-full max-w-md space-y-4 rounded-2xl border border-rose-500/20 bg-zinc-950 p-6 shadow-[0_0_40px_-12px_rgba(244,63,94,0.5)]"
+      >
+        <h3 id="eliminar-empresa-titulo" className="text-lg font-semibold text-zinc-100">
+          Eliminar empresa
+        </h3>
+        <p className="text-sm text-zinc-400">
+          Vas a eliminar <span className="font-semibold text-rose-300">{nombre}</span> de forma
+          permanente, junto con todos sus datos (productos, ventas, clientes, compras…) y las
+          cuentas de sus usuarios. Esta acción no se puede deshacer.
+        </p>
+        {error && (
+          <p className="text-xs text-rose-400" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            onClick={onCancel}
+            disabled={borrando}
+            className="rounded-lg border border-zinc-800 px-4 py-2 text-sm text-zinc-300 hover:bg-zinc-900 disabled:opacity-60"
+          >
+            Cancelar
+          </button>
+          <button
+            onClick={confirmar}
+            disabled={borrando}
+            className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+          >
+            {borrando ? "Eliminando…" : "Eliminar definitivamente"}
+          </button>
+        </div>
       </div>
     </div>
   );
