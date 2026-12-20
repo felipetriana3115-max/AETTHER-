@@ -130,7 +130,7 @@ export default function ConfiguracionPage() {
       <div className="mx-auto max-w-3xl space-y-6">
         {/* Identidad de la empresa */}
         <section className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6">
-          <div className="pointer-events-none absolute -left-20 -top-20 h-56 w-56 rounded-full bg-violet-600/10 blur-3xl" />
+          <div className="glow-orb pointer-events-none absolute -left-28 -top-28 h-72 w-72 [--glow:rgba(124,58,237,0.1)]" />
 
           <div className="relative flex items-start gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-violet-500/10 text-violet-300 ring-1 ring-violet-500/20">
@@ -254,7 +254,7 @@ export default function ConfiguracionPage() {
           }
         >
         <section className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6">
-          <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-violet-600/10 blur-3xl" />
+          <div className="glow-orb pointer-events-none absolute -right-28 -top-28 h-72 w-72 [--glow:rgba(124,58,237,0.1)]" />
 
           <div className="relative flex items-start justify-between gap-4">
             <div className="flex items-start gap-3">

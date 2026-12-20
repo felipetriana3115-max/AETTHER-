@@ -192,7 +192,7 @@ export default function NewOrderForm({ open, suppliers, onClose, onSubmit }: Pro
 
       {/* Panel */}
       <div className="relative w-full max-w-md overflow-hidden rounded-xl border border-violet-500/30 bg-zinc-950 shadow-2xl shadow-violet-950/50 ring-1 ring-violet-500/10">
-        <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-fuchsia-600/10 blur-3xl" />
+        <div className="glow-orb pointer-events-none absolute -right-24 -top-24 h-64 w-64 [--glow:rgba(192,38,211,0.1)]" />
 
         <div className="relative flex items-center justify-between border-b border-zinc-800 p-5">
           <div>

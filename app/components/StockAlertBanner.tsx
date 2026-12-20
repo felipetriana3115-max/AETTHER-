@@ -97,7 +97,7 @@ export default function StockAlertBanner() {
         <div
           role="alert"
           aria-live="polite"
-          className="sticky top-0 z-30 overflow-hidden rounded-xl border border-red-500/40 bg-gradient-to-r from-red-950/90 to-zinc-900/90 shadow-lg shadow-red-950/40 ring-1 ring-inset ring-red-500/10 backdrop-blur"
+          className="sticky top-0 z-30 overflow-hidden rounded-xl border border-red-500/40 bg-gradient-to-r from-red-950/90 to-zinc-900/90 shadow-lg shadow-red-950/40 ring-1 ring-inset ring-red-500/10 md:backdrop-blur"
         >
           {/* Franja de acento roja pulsante para máxima visibilidad. */}
           <div className="pointer-events-none absolute inset-y-0 left-0 w-1 animate-pulse bg-red-500" />

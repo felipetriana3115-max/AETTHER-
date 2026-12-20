@@ -516,7 +516,7 @@ export default function ReportesPage() {
 
         {/* Proyección de crecimiento */}
         <section className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6">
-          <div className="pointer-events-none absolute -right-20 -top-20 h-64 w-64 rounded-full bg-violet-600/10 blur-3xl" />
+          <div className="glow-orb pointer-events-none absolute -right-28 -top-28 h-80 w-80 [--glow:rgba(124,58,237,0.1)]" />
           <div className="relative mb-6 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-medium text-zinc-400">Proyección de crecimiento anual</h3>
@@ -602,7 +602,7 @@ export default function ReportesPage() {
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-5">
           {/* Ingresos por canal */}
           <div className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6 lg:col-span-2">
-            <div className="pointer-events-none absolute -left-12 -bottom-12 h-40 w-40 rounded-full bg-fuchsia-600/10 blur-3xl" />
+            <div className="glow-orb pointer-events-none absolute -left-20 -bottom-20 h-56 w-56 [--glow:rgba(192,38,211,0.1)]" />
             <h3 className="relative text-sm font-semibold text-zinc-100">Ingresos por canal</h3>
             <p className="relative mt-0.5 text-xs text-zinc-500">Distribución del último trimestre</p>
 

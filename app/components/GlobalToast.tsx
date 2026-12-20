@@ -24,10 +24,10 @@ export default function GlobalToast() {
         role="status"
         aria-live="polite"
         key={toast.id}
-        className="pointer-events-auto relative overflow-hidden rounded-xl border border-fuchsia-500/40 bg-zinc-950/95 p-4 shadow-[0_0_40px_-6px_rgba(217,70,239,0.6)] ring-1 ring-violet-500/20 backdrop-blur animate-[toastIn_0.35s_ease-out]"
+        className="pointer-events-auto relative overflow-hidden rounded-xl border border-fuchsia-500/40 bg-zinc-950/95 p-4 shadow-[0_0_40px_-6px_rgba(217,70,239,0.6)] ring-1 ring-violet-500/20 md:backdrop-blur animate-[toastIn_0.35s_ease-out]"
       >
         {/* Glow ambiental */}
-        <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-fuchsia-600/20 blur-2xl" />
+        <div className="glow-orb pointer-events-none absolute -right-16 -top-16 h-40 w-40 [--glow:rgba(192,38,211,0.2)]" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-gradient-to-r from-violet-500 via-fuchsia-500 to-violet-500" />
 
         <div className="relative flex items-start gap-3">

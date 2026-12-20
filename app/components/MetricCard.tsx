@@ -32,7 +32,7 @@ export default function MetricCard({
   return (
     <div className="group relative overflow-hidden rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5 transition-all duration-300 hover:border-violet-500/40 hover:shadow-[0_0_30px_-10px_rgba(139,92,246,0.45)]">
       {/* Glow morado sutil (cyberpunk) */}
-      <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-violet-600/10 blur-2xl transition-opacity duration-300 group-hover:bg-violet-500/20" />
+      <div className="glow-orb pointer-events-none absolute -right-16 -top-16 h-40 w-40 [--glow:rgba(124,58,237,0.1)] transition-opacity duration-300 group-hover:[--glow:rgba(139,92,246,0.2)]" />
 
       <div className="relative flex items-start justify-between">
         <p className="text-sm font-medium text-zinc-400">{label}</p>

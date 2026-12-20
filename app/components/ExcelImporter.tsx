@@ -182,7 +182,7 @@ export default function ExcelImporter() {
 
   return (
     <div className="relative overflow-hidden rounded-xl border border-violet-500/20 bg-zinc-900/50 p-6">
-      <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-fuchsia-600/10 blur-3xl" />
+      <div className="glow-orb pointer-events-none absolute -right-24 -top-24 h-64 w-64 [--glow:rgba(192,38,211,0.1)]" />
 
       <div className="relative mb-4 flex items-center justify-between">
         <div>

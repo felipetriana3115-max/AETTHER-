@@ -106,7 +106,7 @@ export default function PaymentBreakdownCard() {
   return (
     <div className="relative overflow-hidden rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-5">
       {/* Glow morado sutil, consistente con MetricCard */}
-      <div className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-violet-600/10 blur-2xl" />
+      <div className="glow-orb pointer-events-none absolute -right-16 -top-16 h-40 w-40 [--glow:rgba(124,58,237,0.1)]" />
 
       <div className="relative flex flex-wrap items-end justify-between gap-2">
         <div>

@@ -90,7 +90,7 @@ export default function MonthlyRevenueChart({
     <div className={marco}>
       {destacada && (
         <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
-          <div className="absolute -right-16 -top-16 h-56 w-56 rounded-full bg-violet-600/10 blur-3xl" />
+          <div className="glow-orb absolute -right-24 -top-24 h-72 w-72 [--glow:rgba(124,58,237,0.1)]" />
         </div>
       )}
 

@@ -312,7 +312,7 @@ export default function InventarioPage() {
             key={c.label}
             className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-5"
           >
-            <div className="pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-violet-600/10 blur-2xl" />
+            <div className="glow-orb pointer-events-none absolute -right-14 -top-14 h-36 w-36 [--glow:rgba(124,58,237,0.1)]" />
             <p className="relative text-xs font-medium text-zinc-400">{c.label}</p>
             <p className="relative mt-2 text-2xl font-semibold tracking-tight text-zinc-50">{c.value}</p>
           </div>
