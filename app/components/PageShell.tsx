@@ -41,7 +41,11 @@ export default function PageShell({ title, subtitle, children, action, hideSearc
       {/* Área principal */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Barra superior */}
-        <header className="pt-safe sticky top-0 z-30 flex min-h-16 items-center justify-between gap-3 border-b border-violet-500/15 bg-black/70 px-4 backdrop-blur md:px-8">
+        {/* Fondo SÓLIDO en móvil: `sticky` + `backdrop-filter` es la combinación
+            que en iOS Safari deja artefactos de composición (recuadro/sombra
+            oscura arriba a la izquierda, sobre todo en modo claro). El vidrio
+            esmerilado se conserva solo desde `md`. */}
+        <header className="pt-safe sticky top-0 z-30 flex min-h-16 items-center justify-between gap-3 border-b border-violet-500/15 bg-black px-4 md:bg-black/70 md:px-8 md:backdrop-blur">
           <div className="flex min-w-0 items-center gap-3">
             {/* Botón hamburguesa (solo móvil) */}
             <button

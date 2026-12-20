@@ -177,12 +177,18 @@ export default function Sidebar({ open = false, onClose }: SidebarProps) {
 
   return (
     <aside
-      className={`fixed inset-y-0 left-0 z-50 flex h-screen w-64 shrink-0 transform flex-col overflow-hidden border-r border-violet-500/15 bg-black transition-transform duration-300 ease-in-out md:static md:z-auto md:translate-x-0 ${
-        open ? "translate-x-0" : "-translate-x-full"
+      // Cerrado en móvil queda además `invisible`: iOS Safari mantenía la capa
+      // GPU del drawer fuera de pantalla y la componía en la esquina superior
+      // izquierda. `visibility` se anima de forma discreta, así que el cierre
+      // sigue deslizándose y la capa se oculta al terminar la transición.
+      className={`fixed inset-y-0 left-0 z-50 flex h-screen w-64 shrink-0 flex-col overflow-hidden border-r border-violet-500/15 bg-black transition-[translate,transform,visibility] duration-300 ease-in-out md:visible md:static md:z-auto md:translate-x-0 ${
+        open ? "visible translate-x-0" : "invisible -translate-x-full"
       }`}
     >
-      {/* Glow morado ambiental (cyberpunk) */}
-      <div className="pointer-events-none absolute -left-16 -top-16 h-56 w-56 rounded-full bg-violet-600/20 blur-3xl" />
+      {/* Glow morado ambiental (cyberpunk). radial-gradient en vez de
+          `blur-3xl`: el `filter: blur` no se recorta bien en WebKit/iOS y
+          dejaba un recuadro oscuro en la esquina superior izquierda. */}
+      <div className="glow-orb pointer-events-none absolute -left-24 -top-24 h-72 w-72 [--glow:rgba(124,58,237,0.2)]" />
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-violet-950/20 via-transparent to-transparent" />
 
       {/* Marca */}

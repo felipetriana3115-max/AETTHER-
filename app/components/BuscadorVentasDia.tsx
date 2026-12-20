@@ -188,7 +188,10 @@ export default function BuscadorVentasDia({ sales }: { sales: Sale[] }) {
 
   return (
     <section className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-5 sm:p-6">
-      <div className="pointer-events-none absolute -left-16 -top-20 h-48 w-48 rounded-full bg-violet-600/10 blur-3xl" />
+      {/* Glow con radial-gradient, NO `blur-3xl`: en iOS Safari un `filter: blur`
+          dentro de `overflow-hidden` no se recorta y pinta un recuadro oscuro
+          en la esquina superior izquierda (visible sobre todo en modo claro). */}
+      <div className="glow-orb pointer-events-none absolute -left-24 -top-28 h-64 w-64 [--glow:rgba(124,58,237,0.1)]" />
 
       {/* Encabezado + controles: una sola fila de filtros, arriba de todo lo
           que acotan. */}

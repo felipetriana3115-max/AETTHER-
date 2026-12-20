@@ -278,6 +278,19 @@ body {
   .pb-safe {
     padding-bottom: env(safe-area-inset-bottom);
   }
+
+  /* Halo decorativo sin `filter: blur()`. En WebKit/iOS un hijo con blur
+     dentro de un contenedor `overflow-hidden` (o de un drawer con transform)
+     no se recorta y se compone como un recuadro/sombra oscura. Un
+     radial-gradient da el mismo difuminado sin crear capa de filtro.
+     Color vía `--glow` (rgba literal: compatible con Chrome 87). */
+  .glow-orb {
+    background-image: radial-gradient(
+      circle closest-side,
+      var(--glow, rgba(124, 58, 237, 0.15)) 0%,
+      transparent 100%
+    );
+  }
 }
 
 /*
