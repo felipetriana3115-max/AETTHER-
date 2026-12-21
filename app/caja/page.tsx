@@ -381,7 +381,7 @@ export default function CajaPage() {
         // ── Fase 2 + 3a: turno abierto (movimientos + cierre ciego) ───────────
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Columna izquierda: base + movimientos */}
-          <div className="space-y-6 lg:col-span-2">
+          <div className="min-w-0 space-y-6 lg:col-span-2">
             {/* Resumen del turno (SIN revelar ventas ni esperado → cierre ciego).
                 Los egresos van partidos: lo que tecleó el cajero y lo que metió
                 el servidor al aprobar devoluciones. La SUMA de ambos es lo que
@@ -552,7 +552,7 @@ export default function CajaPage() {
           </div>
 
           {/* Columna derecha: cierre ciego */}
-          <section className="flex h-fit flex-col rounded-xl border border-fuchsia-500/20 bg-zinc-900/50 p-6">
+          <section className="flex h-fit min-w-0 flex-col rounded-xl border border-fuchsia-500/20 bg-zinc-900/50 p-6">
             <div className="mb-1 flex items-center gap-2.5">
               <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-fuchsia-500/15 text-fuchsia-300">
                 <Lock className="h-5 w-5" aria-hidden />

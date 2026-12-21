@@ -39,7 +39,11 @@ export default function PageShell({ title, subtitle, children, action, hideSearc
       )}
 
       {/* Área principal */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      {/* `overflow-x-clip` (no `hidden`): recorta cualquier desborde horizontal
+          sin crear un contenedor de scroll, así el header `sticky` sigue
+          funcionando. En Chrome < 90 se ignora y actúa el respaldo del <body>
+          (ver globals.css). */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
         {/* Barra superior */}
         {/* Fondo SÓLIDO en móvil: `sticky` + `backdrop-filter` es la combinación
             que en iOS Safari deja artefactos de composición (recuadro/sombra
@@ -66,7 +70,7 @@ export default function PageShell({ title, subtitle, children, action, hideSearc
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-3">
             {action}
             <InstallButton />
             {!hideSearch && (
@@ -98,7 +102,7 @@ export default function PageShell({ title, subtitle, children, action, hideSearc
         </header>
 
         {/* Contenido */}
-        <main className="flex-1 p-6 lg:p-8">{children}</main>
+        <main className="min-w-0 max-w-full flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
       </div>
     </div>
   );

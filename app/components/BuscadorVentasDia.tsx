@@ -243,7 +243,7 @@ export default function BuscadorVentasDia({ sales }: { sales: Sale[] }) {
 
       {/* Resumen del día */}
       <div className="relative mt-5 grid grid-cols-1 gap-5 lg:grid-cols-5">
-        <div className="lg:col-span-2">
+        <div className="min-w-0 lg:col-span-2">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <p className="text-xs uppercase tracking-wide text-zinc-500">
               {fecha ? formatearDiaLargo(fecha) : "Cargando…"}
@@ -298,7 +298,7 @@ export default function BuscadorVentasDia({ sales }: { sales: Sale[] }) {
         </div>
 
         {/* Desglose por método de pago */}
-        <div className="lg:col-span-3">
+        <div className="min-w-0 lg:col-span-3">
           <div className="h-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-4">
             <p className="mb-3 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
               Desglose por método de pago

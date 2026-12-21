@@ -453,7 +453,7 @@ export default function PrinterConfig({
           <iframe
             title="Vista previa de la tirilla"
             srcDoc={previewHtml}
-            className="h-80 w-[280px] rounded bg-white"
+            className="h-80 w-[280px] max-w-full rounded bg-white"
           />
         </div>
       </div>

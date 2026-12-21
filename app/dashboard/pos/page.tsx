@@ -382,13 +382,13 @@ const FilaCarrito = memo(function FilaCarrito({
       role="button"
       tabIndex={0}
       onClick={() => onSeleccionar(linea.id)}
-      className={`flex cursor-pointer items-center gap-3 p-3 transition-colors ${
+      className={`flex min-w-0 cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 p-3 transition-colors ${
         seleccionada
           ? "bg-violet-500/15 ring-1 ring-inset ring-violet-500/50"
           : "hover:bg-zinc-800/30"
       }`}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-16">
         <p className="truncate text-sm font-medium text-zinc-100">
           {linea.nombre}
           {linea.esComun && (
@@ -397,11 +397,11 @@ const FilaCarrito = memo(function FilaCarrito({
             </span>
           )}
         </p>
-        <p className="text-xs text-zinc-500">
+        <p className="truncate text-xs text-zinc-500 tabular-nums">
           {formatCOP(linea.precio)} · {formatCOP(linea.precio * linea.qty)}
         </p>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         <button
           type="button"
           onClick={(e) => {
@@ -491,11 +491,11 @@ const DockCobro = memo(function DockCobro({
           scroll — el peor caso posible en una GPU Android de gama baja. */}
       <div className="pb-safe border-t border-violet-500/25 bg-zinc-950 px-3 py-2.5 shadow-[0_-12px_32px_rgba(0,0,0,0.65)]">
         <div className="mx-auto max-w-5xl">
-          <div className="mb-2 flex items-baseline justify-between gap-3">
-            <span className="truncate text-xs text-zinc-400">
+          <div className="mb-2 flex min-w-0 items-baseline justify-between gap-3">
+            <span className="min-w-0 truncate text-xs text-zinc-400">
               {unidades} und · {clienteNombre ?? "Venta general"}
             </span>
-            <span className="text-2xl font-bold tabular-nums text-zinc-50 sm:text-3xl">
+            <span className="shrink-0 whitespace-nowrap text-2xl font-bold tabular-nums text-zinc-50 sm:text-3xl">
               {formatCOP(total)}
             </span>
           </div>
@@ -508,7 +508,7 @@ const DockCobro = memo(function DockCobro({
                 disabled={cobrando}
                 onClick={() => (m.id === "Efectivo" ? onEfectivo() : onMetodo(m.id))}
                 title={m.sub}
-                className={`flex h-16 items-center justify-center rounded-xl bg-gradient-to-r px-3 text-center text-sm font-semibold text-white shadow-lg transition-all active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex h-16 min-w-0 items-center justify-center rounded-xl bg-gradient-to-r px-3 text-center text-sm font-semibold text-white shadow-lg transition-all active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${
                   m.id === "Efectivo" ? "col-span-2 lg:col-span-1" : ""
                 } ${m.classes}`}
               >
@@ -522,7 +522,7 @@ const DockCobro = memo(function DockCobro({
               disabled={cobrando}
               onClick={onMixto}
               title="Cobrar esta venta con varios medios de pago a la vez"
-              className="flex h-16 items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-violet-500/50 bg-violet-500/10 px-3 text-center text-sm font-semibold text-violet-200 transition-all hover:bg-violet-500/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-16 min-w-0 items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-violet-500/50 bg-violet-500/10 px-3 text-center text-sm font-semibold text-violet-200 transition-all hover:bg-violet-500/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ArrowLeftRight className="h-4 w-4" aria-hidden /> Fraccionado
             </button>
@@ -533,10 +533,10 @@ const DockCobro = memo(function DockCobro({
               disabled={cobrando}
               onClick={onFiado}
               title={clienteNombre ? `Fiar a ${clienteNombre}` : "Selecciona un cliente para fiar"}
-              className="flex h-16 flex-col items-center justify-center rounded-xl border-2 border-dashed border-amber-500/50 bg-amber-500/10 px-3 text-center text-sm font-semibold text-amber-200 transition-all hover:bg-amber-500/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-16 min-w-0 flex-col items-center justify-center rounded-xl border-2 border-dashed border-amber-500/50 bg-amber-500/10 px-3 text-center text-sm font-semibold text-amber-200 transition-all hover:bg-amber-500/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
             >
               Fiado
-              <span className="truncate text-[10px] font-normal text-amber-300/80">
+              <span className="max-w-full truncate text-[10px] font-normal text-amber-300/80">
                 {clienteNombre ?? "Elige cliente"}
               </span>
             </button>
@@ -2843,8 +2843,8 @@ export default function PosPage() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="text-3xl font-bold tabular-nums text-emerald-300">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="min-w-0 truncate text-3xl font-bold tabular-nums text-emerald-300">
               {formatCOP(devuelto.devuelto)}
             </span>
             <button
@@ -2876,7 +2876,7 @@ export default function PosPage() {
           ) : (
             <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden />
           )}
-          {feedback.msg}
+          <span className="min-w-0 break-words">{feedback.msg}</span>
         </div>
       )}
 
@@ -2915,9 +2915,9 @@ export default function PosPage() {
 
       {/* ── Barra de estado de conexión + sincronización ── */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-2.5">
-        <div className="flex items-center gap-2 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
           <span
-            className={`inline-flex h-2.5 w-2.5 rounded-full ${
+            className={`inline-flex h-2.5 w-2.5 shrink-0 rounded-full ${
               online ? "bg-emerald-400" : "bg-amber-400"
             }`}
             aria-hidden
@@ -2945,9 +2945,9 @@ export default function PosPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-3">
         {/* ── Columna izquierda: escáner + grid táctil ── */}
-        <section className="space-y-4 lg:col-span-2">
+        <section className="min-w-0 space-y-4 lg:col-span-2">
           {/* Escáner / búsqueda */}
           <div className="rounded-xl border border-violet-500/15 bg-zinc-900/50 p-4">
             <label htmlFor="scan" className="mb-1.5 block text-xs font-medium text-zinc-400">
@@ -3053,18 +3053,18 @@ export default function PosPage() {
         </section>
 
         {/* ── Columna derecha: carrito + pago ── */}
-        <section className="flex flex-col rounded-xl border border-violet-500/15 bg-zinc-900/50">
+        <section className="flex min-w-0 flex-col rounded-xl border border-violet-500/15 bg-zinc-900/50">
           {/* Vendido hoy: visibilidad del corte de caja sin salir del POS. Es la
               caja del NEGOCIO, así que solo la ve el dueño; el empleado cobra sin
               el acumulado del día a la vista (sus ventas pendientes de sincronizar
               siguen visibles arriba, en la barra de conexión). */}
           {esAdministrador && (
             <div className="flex items-center justify-between gap-3 rounded-t-xl border-b border-emerald-500/20 bg-gradient-to-r from-emerald-500/10 to-transparent p-4">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
                   <CircleDollarSign className="h-5 w-5" aria-hidden />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <p className="text-[11px] font-medium uppercase tracking-wide text-emerald-400/80">Vendido hoy</p>
                   <p className="text-xs text-zinc-500">
                     {(ventasHoy?.num_ventas ?? 0) + pendientes} venta
@@ -3075,7 +3075,7 @@ export default function PosPage() {
                   </p>
                 </div>
               </div>
-              <span className="text-xl font-bold tracking-tight text-emerald-300 tabular-nums">
+              <span className="shrink-0 whitespace-nowrap text-xl font-bold tracking-tight text-emerald-300 tabular-nums lg:text-lg xl:text-xl">
                 {formatCOP((ventasHoy?.total_general ?? 0) + totalPend)}
               </span>
             </div>
@@ -3085,11 +3085,11 @@ export default function PosPage() {
             className={`border-b border-zinc-800 p-4 ${esAdministrador ? "" : "rounded-t-xl"}`}
           >
             <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold text-zinc-100">
+              <h3 className="min-w-0 truncate text-sm font-semibold text-zinc-100">
                 Carrito {unidades > 0 && <span className="text-zinc-500">· {unidades} und</span>}
               </h3>
               {carrito.length > 0 && (
-                <span className="hidden text-xs text-zinc-500 sm:inline">
+                <span className="hidden text-xs text-zinc-500 sm:inline lg:hidden xl:inline">
                   Selecciona y pulsa <kbd className="rounded border border-zinc-700 bg-zinc-800 px-1 py-0.5 text-[10px]">Supr</kbd> para borrar
                 </span>
               )}
@@ -3104,7 +3104,7 @@ export default function PosPage() {
                 onClick={abrirPausa}
                 disabled={carrito.length === 0 || cobrando}
                 title="Aparca esta cuenta y deja la caja libre para otro cliente (Ctrl+E)"
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
                   <rect x="6" y="4" width="4" height="16" rx="1" />
@@ -3245,9 +3245,9 @@ export default function PosPage() {
               en hora pico no haya que desplazar la pantalla hasta el fondo de
               esta columna para cerrar cada venta. */}
           <div className="border-t-0 p-4">
-            <div className="mb-2 flex items-baseline justify-between">
-              <span className="text-sm text-zinc-400">Total</span>
-              <span className="text-3xl font-bold tracking-tight text-zinc-50">{formatCOP(total)}</span>
+            <div className="mb-2 flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
+              <span className="shrink-0 text-sm text-zinc-400">Total</span>
+              <span className="min-w-0 max-w-full truncate text-3xl font-bold tracking-tight tabular-nums text-zinc-50 lg:text-2xl xl:text-3xl">{formatCOP(total)}</span>
             </div>
             <p className="mb-3 text-[11px] leading-relaxed text-zinc-500">
               Cobra desde la barra fija de la parte inferior de la pantalla.

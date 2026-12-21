@@ -146,7 +146,7 @@ export default function AdminPage() {
             </p>
           )}
 
-          <div className="overflow-hidden rounded-2xl border border-violet-500/15 bg-zinc-950/60">
+          <div className="overflow-x-auto rounded-2xl border border-violet-500/15 bg-zinc-950/60">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-zinc-800 text-xs uppercase tracking-wide text-zinc-500">
                 <tr>
