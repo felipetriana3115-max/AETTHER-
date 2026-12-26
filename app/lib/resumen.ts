@@ -716,19 +716,29 @@ export async function fetchCatalogoProductos(): Promise<ProductoCatalogo[]> {
   const empresaId = await getEmpresaIdActiva();
   if (!empresaId) return []; // sin empresa resuelta no se consulta (aislamiento)
 
-  const { data, error } = await supabase
-    .from("productos")
-    .select("id, descripcion, codigo_barras, precio_costo")
-    .eq("empresa_id", empresaId)
-    .is("deleted_at", null) // no se compra contra una referencia archivada
-    .order("descripcion", { ascending: true });
+  // PostgREST trunca a 1000 filas sin error: se pagina con .range() para que el
+  // buscador de compras encuentre TODO el catálogo (igual que el POS).
+  const PAGINA = 1000;
+  const data: unknown[] = [];
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data: pagina, error } = await supabase
+      .from("productos")
+      .select("id, descripcion, codigo_barras, precio_costo")
+      .eq("empresa_id", empresaId)
+      .is("deleted_at", null) // no se compra contra una referencia archivada
+      .order("descripcion", { ascending: true })
+      .order("id", { ascending: true })
+      .range(desde, desde + PAGINA - 1);
 
-  if (error) {
-    console.warn("[resumen] No se pudo cargar el catálogo de productos:", error.message);
-    return [];
+    if (error) {
+      console.warn("[resumen] No se pudo cargar el catálogo de productos:", error.message);
+      return [];
+    }
+    data.push(...(pagina ?? []));
+    if (!pagina || pagina.length < PAGINA) break;
   }
 
-  return (data ?? []).map((p) => {
+  return data.map((p) => {
     const row = p as {
       id: string;
       descripcion: string;
@@ -748,7 +758,11 @@ export async function fetchCatalogoProductos(): Promise<ProductoCatalogo[]> {
 
 /** Fila cruda de `public.compras` (solo las columnas que consumimos). */
 type CompraRow = {
-  folio: number | string; // bigint identity → puede llegar como string desde PostgREST
+  id: string;
+  folio: number | string | null; // bigint identity → puede llegar como string desde PostgREST
+  created_at: string | null;
+  producto_id: string | null;
+  codigo_barras: string | null;
   proveedor: string;
   items: string;
   unidades: number | string | null;
@@ -785,8 +799,16 @@ export async function fetchComprasEmpresa(): Promise<PurchaseOrder[]> {
   }
 
   return ((data ?? []) as CompraRow[]).map((c) => ({
-    // Folio legible para la UI (OC-0001…); estable y único por fila.
-    id: `OC-${String(c.folio).padStart(4, "0")}`,
+    // Folio legible para la UI (OC-0001…); si la fila no trae folio, fallback
+    // corto del uuid (nunca "OC-null").
+    id:
+      c.folio !== null && c.folio !== undefined && String(c.folio) !== ""
+        ? `OC-${String(c.folio).padStart(4, "0")}`
+        : `OC-${String(c.id ?? "").slice(0, 6).toUpperCase() || "S/N"}`,
+    uuid: c.id,
+    createdAt: c.created_at ?? undefined,
+    productoId: c.producto_id ?? null,
+    codigoBarras: c.codigo_barras ?? null,
     clientId: "", // el aislamiento lo impone RLS; el cliente no lo usa
     supplier: c.proveedor,
     items: c.items,
@@ -853,7 +875,7 @@ export type RecibirCompraInput = {
  * Devuelve `true` si el inventario quedó impactado, `false` si hubo error.
  */
 export async function recibirCompra(input: RecibirCompraInput): Promise<boolean> {
-  const { error } = await supabase.rpc("recibir_compra", {
+  const { data, error } = await supabase.rpc("recibir_compra", {
     p_producto_id: input.productoId ?? null,
     p_descripcion: input.descripcion,
     p_codigo_barras: input.codigoBarras ?? null,
@@ -868,7 +890,119 @@ export async function recibirCompra(input: RecibirCompraInput): Promise<boolean>
     );
     return false;
   }
+
+  // Actualiza el costo unitario del producto con el de esta compra (la RPC solo
+  // lo fija en las altas). Best-effort: un UPDATE normal acotado por id Y
+  // empresa, gobernado por las políticas existentes de `productos`; el precio de
+  // venta NO se toca. Si falla (p. ej. usuario sin permiso de inventario), el
+  // stock ya quedó sumado y la orden sigue siendo válida.
+  const producto = (Array.isArray(data) ? data[0] : data) as { id?: string } | null;
+  const costoUnit = input.unidades > 0 && input.costo > 0 ? Math.round(input.costo / input.unidades) : 0;
+  if (producto?.id && costoUnit > 0) {
+    const empresaId = await getEmpresaIdActiva();
+    if (empresaId) {
+      const { error: errCosto } = await supabase
+        .from("productos")
+        .update({ precio_costo: costoUnit })
+        .eq("id", producto.id)
+        .eq("empresa_id", empresaId);
+      if (errCosto) {
+        console.warn("[resumen] Stock sumado, pero no se pudo actualizar el costo:", errCosto.message);
+      }
+    }
+  }
   return true;
+}
+
+/**
+ * Inserta UNA orden de compra y devuelve su uuid (o null si falla). Misma
+ * estampa de `empresa_id` que `insertCompras`; se usa desde el módulo de Compras
+ * cuando hace falta el id para cambiar luego el estado (recepción).
+ */
+export async function insertarCompra(r: NewPurchase): Promise<string | null> {
+  const empresaId = await getEmpresaIdActiva();
+  if (!empresaId) return null;
+
+  const { data, error } = await supabase
+    .from("compras")
+    .insert({
+      empresa_id: empresaId,
+      proveedor: r.supplier,
+      items: r.items,
+      unidades: r.units,
+      costo: r.cost,
+      eta: r.eta || "Por definir",
+      estado: r.status,
+      producto_id: r.productoId ?? null,
+      codigo_barras: r.codigoBarras ?? null,
+    })
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    console.error("[resumen] No se pudo guardar la orden de compra:", error?.message);
+    return null;
+  }
+  return (data as { id: string }).id;
+}
+
+export type RecepcionResultado =
+  | { ok: true }
+  | { ok: false; error: string };
+
+/**
+ * Marca una orden PENDIENTE como "Recibido" e impacta el inventario con la RPC
+ * existente `recibir_compra`.
+ *
+ * Orden de operaciones a prueba de doble recepción: primero se cambia el estado
+ * con un UPDATE condicional (`estado = 'Pendiente'`), así dos clics o dos
+ * dispositivos no pueden sumar el stock dos veces; solo quien gana ese UPDATE
+ * llama a la RPC. Si la RPC falla, la orden se devuelve a "Pendiente".
+ */
+export async function marcarCompraRecibida(input: {
+  uuid: string;
+  productoId?: string | null;
+  descripcion: string;
+  codigoBarras?: string | null;
+  unidades: number;
+  costo: number;
+}): Promise<RecepcionResultado> {
+  const empresaId = await getEmpresaIdActiva();
+  if (!empresaId) return { ok: false, error: "No hay una empresa activa en la sesión." };
+
+  const { data, error } = await supabase
+    .from("compras")
+    .update({ estado: "Recibido" })
+    .eq("id", input.uuid)
+    .eq("empresa_id", empresaId)
+    .eq("estado", "Pendiente")
+    .select("id");
+
+  if (error) return { ok: false, error: error.message };
+  if (!data || data.length === 0) {
+    return {
+      ok: false,
+      error: "La orden ya no está pendiente o no tienes permiso de compras para modificarla.",
+    };
+  }
+
+  const ok = await recibirCompra({
+    productoId: input.productoId ?? null,
+    descripcion: input.descripcion,
+    codigoBarras: input.codigoBarras ?? null,
+    unidades: input.unidades,
+    costo: input.costo,
+  });
+
+  if (!ok) {
+    await supabase
+      .from("compras")
+      .update({ estado: "Pendiente" })
+      .eq("id", input.uuid)
+      .eq("empresa_id", empresaId);
+    return { ok: false, error: "No se pudo sumar el stock al inventario; la orden sigue pendiente." };
+  }
+  return { ok: true };
 }
 
 // ── Reposición rápida de stock (banner de alertas del dashboard) ─────────────

@@ -150,6 +150,8 @@ type DashboardContextValue = {
   // Compras (persistidas en Supabase; refresca el estado tras cada inserción)
   purchases: PurchaseOrder[];
   addPurchases: (rows: NewPurchase[]) => Promise<number>;
+  /** Relee `public.compras` (tras recibir una orden o registrar una compra común). */
+  reloadPurchases: () => Promise<void>;
   // Importación (uno o varios archivos → uno o varios módulos)
   imported: boolean;
   bulkImport: (bundle: ImportBundle) => Promise<BulkImportResult>;
@@ -557,6 +559,12 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     return insertadas;
   }, []);
 
+  const reloadPurchases = useCallback(async () => {
+    const compras = await fetchComprasEmpresa();
+    setPurchases(compras);
+    setImported((prev) => prev || compras.length > 0);
+  }, []);
+
   /** Inyecta en los cuatro módulos lo que traiga el lote importado. LOS CUATRO se
    *  PERSISTEN en Supabase antes de resolver, por eso el resultado es asíncrono:
    *  el importador espera la confirmación de la BD antes del toast, y un fallo de
@@ -610,6 +618,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       metricas,
       purchases,
       addPurchases,
+      reloadPurchases,
       imported,
       bulkImport,
       toast,
@@ -632,6 +641,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     metricas,
     purchases,
     addPurchases,
+    reloadPurchases,
     imported,
     bulkImport,
     toast,

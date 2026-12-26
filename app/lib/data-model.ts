@@ -68,6 +68,13 @@ export type PurchaseOrder = {
   cost: number;
   eta: string;
   status: PurchaseStatus;
+  /** uuid real de `public.compras` (necesario para cambiar el estado). */
+  uuid?: string;
+  /** Fecha de registro (`created_at`, ISO). */
+  createdAt?: string;
+  /** Vínculo con el catálogo para impactar el stock al recibir. */
+  productoId?: string | null;
+  codigoBarras?: string | null;
 };
 
 export type MonthPoint = { month: string; amount: number };
