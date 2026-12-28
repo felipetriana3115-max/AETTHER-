@@ -20,6 +20,7 @@
 import type { PostgrestError } from "@supabase/supabase-js";
 import { supabase, getEmpresaIdActiva } from "./auth";
 import { hoyNegocioISO } from "./analitica-ventas";
+import { normalizarCodigoBarras } from "./codigo-barras";
 
 // ── Tipos de dominio ─────────────────────────────────────────────────────────
 
@@ -569,6 +570,270 @@ export async function getFinancialReportSummary(
   ) {
     throw new FinanzasError("unexpected_response", "El reporte financiero llegó con un formato inesperado.");
   }
-  // Forma validada arriba; el contenido lo produce un RPC tipado (versión 1).
-  return r as unknown as FinancialReportSummary;
+  return normalizarReporte(r);
+}
+
+// ── Normalización del reporte (defaults seguros: nunca NaN/Infinity/undefined) ─
+
+/** Número finito o 0 (también convierte -0 en 0). */
+function n0(v: unknown): number {
+  const x = num(v);
+  return x === null || x === 0 ? 0 : x;
+}
+
+function rowOf(v: unknown): Row {
+  return isRow(v) ? v : {};
+}
+
+/**
+ * Convierte el jsonb del RPC en tipos estrictos: cada número pasa por `num()`
+ * (finito o default), cada porcentaje es `number | null` ("sin base") y cada
+ * lista es un array aunque llegue nula. La UI nunca recibe NaN ni undefined.
+ */
+function normalizarReporte(r: Row): FinancialReportSummary {
+  const meta = rowOf(r.meta);
+  const settings = rowOf(meta.settings);
+  const cov = rowOf(r.cogs_coverage);
+  const l1 = rowOf(r.layer1_store_health);
+  const l2 = rowOf(r.layer2_owner_wallet);
+  const rf = rowOf(l2.reserve_fund);
+  const op = rowOf(r.operational);
+
+  const metodos: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rowOf(op.revenue_by_payment_method))) metodos[k] = n0(v);
+
+  const series: DailyPoint[] = (Array.isArray(r.daily_series) ? r.daily_series : [])
+    .filter(isRow)
+    .map((d) => ({
+      date: str(d.date) ?? "",
+      revenue: n0(d.revenue),
+      cogs: n0(d.cogs),
+      gross_profit: n0(d.gross_profit),
+      operating_expenses: n0(d.operating_expenses),
+      owner_withdrawals: n0(d.owner_withdrawals),
+      inventory_purchases: n0(d.inventory_purchases),
+      sales_count: n0(d.sales_count),
+    }))
+    .filter((d) => ISO_DATE_RE.test(d.date));
+
+  const top: TopProduct[] = (Array.isArray(r.top_products) ? r.top_products : [])
+    .filter(isRow)
+    .map((t) => ({
+      product_id: str(t.product_id),
+      name: str(t.name) ?? "Artículo",
+      is_common: t.is_common === true,
+      units: n0(t.units),
+      revenue: n0(t.revenue),
+      cogs: n0(t.cogs),
+      gross_profit: n0(t.gross_profit),
+    }));
+
+  const reason = l2.traffic_light_reason;
+  return {
+    version: 1,
+    meta: {
+      tenant_id: str(meta.tenant_id) ?? "",
+      start_date: str(meta.start_date) ?? "",
+      end_date: str(meta.end_date) ?? "",
+      days: Math.max(1, n0(meta.days)),
+      range_inverted: meta.range_inverted === true,
+      series_start: str(meta.series_start) ?? "",
+      generated_at: str(meta.generated_at) ?? "",
+      settings: {
+        owner_salary_target: n0(settings.owner_salary_target),
+        reserve_fund_months:
+          num(settings.reserve_fund_months) ?? DEFAULT_FINANCIAL_SETTINGS.reserveFundMonths,
+        default_gross_margin_pct:
+          num(settings.default_gross_margin_pct) ?? DEFAULT_FINANCIAL_SETTINGS.defaultGrossMarginPct,
+      },
+    },
+    daily_series: series,
+    cogs_coverage: {
+      cogs_total: n0(cov.cogs_total),
+      exact: n0(cov.exact),
+      category_estimated: n0(cov.category_estimated),
+      tenant_estimated: n0(cov.tenant_estimated),
+      exact_pct: num(cov.exact_pct),
+      estimated_pct: num(cov.estimated_pct),
+      revenue_exact_pct: num(cov.revenue_exact_pct),
+      lines_exact: n0(cov.lines_exact),
+      lines_category_estimated: n0(cov.lines_category_estimated),
+      lines_tenant_estimated: n0(cov.lines_tenant_estimated),
+      sales_without_lines: n0(cov.sales_without_lines),
+      sales_without_lines_amount: n0(cov.sales_without_lines_amount),
+    },
+    layer1_store_health: {
+      net_revenue: n0(l1.net_revenue),
+      cogs: n0(l1.cogs),
+      gross_profit: n0(l1.gross_profit),
+      gross_margin_pct: num(l1.gross_margin_pct),
+      store_expenses: n0(l1.store_expenses),
+      other_expenses: n0(l1.other_expenses),
+      operating_expenses: n0(l1.operating_expenses),
+      operating_profit: n0(l1.operating_profit),
+      operating_margin_pct: num(l1.operating_margin_pct),
+      inventory_purchases_cash: n0(l1.inventory_purchases_cash),
+    },
+    layer2_owner_wallet: {
+      cash_draws: n0(l2.cash_draws),
+      self_consumption_at_cost: n0(l2.self_consumption_at_cost),
+      total_withdrawals: n0(l2.total_withdrawals),
+      available_profit: n0(l2.available_profit),
+      surplus_after_withdrawals: n0(l2.surplus_after_withdrawals),
+      salary_target_monthly: n0(l2.salary_target_monthly),
+      salary_target_period: n0(l2.salary_target_period),
+      salary_coverage_pct: num(l2.salary_coverage_pct),
+      traffic_light: l2.traffic_light === "green" ? "green" : "red",
+      traffic_light_reason:
+        reason === "ok" || reason === "withdrawals_exceed_profit" ? reason : "no_profit",
+      reserve_fund: {
+        months: n0(rf.months),
+        avg_monthly_operating_expenses: n0(rf.avg_monthly_operating_expenses),
+        target: n0(rf.target),
+        suggested_contribution: n0(rf.suggested_contribution),
+      },
+    },
+    top_products: top,
+    operational: {
+      sales_count: n0(op.sales_count),
+      avg_ticket: num(op.avg_ticket),
+      units_sold: n0(op.units_sold),
+      refunded_amount: n0(op.refunded_amount),
+      revenue_by_payment_method: metodos,
+      inventory_value_at_cost: n0(op.inventory_value_at_cost),
+      inventory_turnover: num(op.inventory_turnover),
+      products_below_minimum: n0(op.products_below_minimum),
+    },
+  };
+}
+
+// ── Productos para finanzas (autoconsumo y completar costos) ─────────────────
+
+/** Producto vivo del catálogo con los campos que necesita finanzas. */
+export interface ProductoFinanzas {
+  id: string;
+  descripcion: string;
+  codigoBarras: string | null;
+  precioCosto: number;
+  precioVenta: number;
+  stockActual: number;
+}
+
+const PRODUCTO_FIN_COLUMNS =
+  "id, descripcion, codigo_barras, precio_costo, precio_venta, stock_actual";
+
+function parseProductoFinanzas(r: unknown): ProductoFinanzas | null {
+  if (!isRow(r)) return null;
+  const id = str(r.id);
+  if (!id) return null;
+  return {
+    id,
+    descripcion: str(r.descripcion) ?? "Sin nombre",
+    codigoBarras: str(r.codigo_barras),
+    precioCosto: n0(r.precio_costo),
+    precioVenta: n0(r.precio_venta),
+    stockActual: n0(r.stock_actual),
+  };
+}
+
+/** Escapa los comodines de ILIKE para buscar el texto literal. */
+function escaparIlike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+/**
+ * Busca productos vivos de la empresa activa por descripción o por código de
+ * barras exacto. Devuelve como máximo `limite` filas, sin duplicados.
+ */
+export async function buscarProductosFinanzas(termino: string, limite = 20): Promise<ProductoFinanzas[]> {
+  const t = termino.trim();
+  if (t.length < 2) return [];
+  const empresaId = await requireEmpresaId();
+
+  const [porCodigo, porNombre] = await Promise.all([
+    supabase
+      .from("productos")
+      .select(PRODUCTO_FIN_COLUMNS)
+      .eq("empresa_id", empresaId)
+      .is("deleted_at", null)
+      .eq("codigo_barras", normalizarCodigoBarras(t) ?? t)
+      .limit(5),
+    supabase
+      .from("productos")
+      .select(PRODUCTO_FIN_COLUMNS)
+      .eq("empresa_id", empresaId)
+      .is("deleted_at", null)
+      .ilike("descripcion", `%${escaparIlike(t)}%`)
+      .order("descripcion", { ascending: true })
+      .limit(limite),
+  ]);
+  if (porCodigo.error) throw fromPostgrest(porCodigo.error, "No se pudieron buscar productos");
+  if (porNombre.error) throw fromPostgrest(porNombre.error, "No se pudieron buscar productos");
+
+  const vistos = new Set<string>();
+  const out: ProductoFinanzas[] = [];
+  for (const raw of [...(porCodigo.data ?? []), ...(porNombre.data ?? [])]) {
+    const p = parseProductoFinanzas(raw);
+    if (p && !vistos.has(p.id)) {
+      vistos.add(p.id);
+      out.push(p);
+    }
+  }
+  return out.slice(0, limite);
+}
+
+/** Productos vivos SIN costo registrado (precio_costo nulo o ≤ 0). */
+export async function listProductosSinCosto(
+  limite = 50,
+): Promise<{ items: ProductoFinanzas[]; total: number }> {
+  const empresaId = await requireEmpresaId();
+  const { data, error, count } = await supabase
+    .from("productos")
+    .select(PRODUCTO_FIN_COLUMNS, { count: "exact" })
+    .eq("empresa_id", empresaId)
+    .is("deleted_at", null)
+    .or("precio_costo.is.null,precio_costo.lte.0")
+    .order("descripcion", { ascending: true })
+    .order("id", { ascending: true })
+    .range(0, Math.max(0, limite - 1));
+  if (error) throw fromPostgrest(error, "No se pudieron cargar los productos sin costo");
+  const items = (data ?? [])
+    .map(parseProductoFinanzas)
+    .filter((p): p is ProductoFinanzas => p !== null);
+  return { items, total: typeof count === "number" && Number.isFinite(count) ? count : items.length };
+}
+
+/**
+ * Registra el costo de un producto sin tocar su precio de venta. Recalcula
+ * `margen_ganancia` (markup sobre costo, igual que ProductForm) para que el
+ * formulario de inventario no sugiera un precio distinto al abrirlo.
+ */
+export async function actualizarCostoProducto(producto: ProductoFinanzas, costo: number): Promise<void> {
+  if (!UUID_RE.test(producto.id)) throw new FinanzasError("invalid_input", "Producto inválido.");
+  assertMontoPositivo(costo, "El costo");
+  if (producto.precioVenta > 0 && costo > producto.precioVenta) {
+    throw new FinanzasError(
+      "invalid_input",
+      `El costo de "${producto.descripcion}" supera su precio de venta.`,
+    );
+  }
+  const costoRed = Math.round(costo * 100) / 100;
+  const margen =
+    producto.precioVenta > 0 ? Math.round(((producto.precioVenta - costoRed) / costoRed) * 10000) / 100 : 0;
+  const empresaId = await requireEmpresaId();
+  const { data, error } = await supabase
+    .from("productos")
+    .update({ precio_costo: costoRed, margen_ganancia: Number.isFinite(margen) ? margen : 0 })
+    .eq("id", producto.id)
+    .eq("empresa_id", empresaId)
+    .is("deleted_at", null)
+    .select("id");
+  if (error) throw fromPostgrest(error, "No se pudo guardar el costo");
+  if (!data || data.length === 0) {
+    // RLS no lanza error en UPDATE: simplemente no afecta filas.
+    throw new FinanzasError(
+      "forbidden",
+      "No se guardó el costo: el producto no existe o no tienes permiso de inventario.",
+    );
+  }
 }

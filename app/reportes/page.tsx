@@ -1,12 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Coffee, Crown, Loader2, Plus, RefreshCw, Trophy } from "lucide-react";
 import PageShell from "../components/PageShell";
-import MetricCard from "../components/MetricCard";
-import EmptyState from "../components/EmptyState";
 import { useDashboard } from "../components/DashboardProvider";
-import { axisScale, formatCOP } from "../lib/data-model";
-import { getMonthlyProjections } from "../lib/analytics/projections";
+import { formatCOP } from "../lib/data-model";
+import { desplazarDia, hoyNegocioISO } from "../lib/analitica-ventas";
+import { useRolSesion } from "../lib/useRol";
+import {
+  FinanzasError,
+  getFinancialReportSummary,
+  type FinancialReportSummary,
+  type FinancialSettings,
+} from "../lib/finanzas";
 import {
   diasTranscurridosDelMes,
   fetchVentasMesPorDia,
@@ -15,18 +21,13 @@ import {
   type VentasDiaPorMetodo,
   type VentasHoyPorMetodo,
 } from "../lib/corte";
-
-// Orden canónico del año para completar los meses proyectados.
-const YEAR_MONTHS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
-// Paleta cíclica para los canales detectados dinámicamente en las ventas.
-const SEGMENT_COLORS = ["bg-violet-500", "bg-fuchsia-500", "bg-purple-400", "bg-indigo-400", "bg-blue-400"];
-
-// ── Layout del SVG de proyección ────────────────────────────────────────────
-const W = 720;
-const H = 240;
-const PAD = 8;
-
-type ProjectionPoint = { month: string; value: number; projected: boolean };
+import RegistrarSalidaModal from "../components/finanzas/RegistrarSalidaModal";
+import AutoconsumoModal from "../components/finanzas/AutoconsumoModal";
+import CompletarCostosModal from "../components/finanzas/CompletarCostosModal";
+import VentasDiariasChart from "../components/finanzas/VentasDiariasChart";
+import PanelesDesglose from "../components/finanzas/PanelesDesglose";
+import { CapaBilletera, CapaSalud } from "../components/finanzas/CapasFinancieras";
+import { cop, mensajeError, safe } from "../components/finanzas/ui";
 
 /** Día sin una sola venta: la fila del histórico existe igual, en cero. */
 const DIA_VACIO: VentasHoyPorMetodo = {
@@ -36,6 +37,13 @@ const DIA_VACIO: VentasHoyPorMetodo = {
   total_bold: 0,
   num_ventas: 0,
 };
+
+/** Días del periodo financiero (mismo ciclo que la serie diaria del RPC). */
+const DIAS_PERIODO = 30;
+
+type ModalAbierto = "salida" | "autoconsumo" | "costos" | null;
+type ErrorFinanzas = { kind: FinanzasError["kind"]; mensaje: string };
+
 
 // Formatea una fecha `YYYY-MM-DD` a un texto legible en español (sin desfase de
 // zona: se construye la fecha en local a partir de sus componentes).
@@ -69,9 +77,10 @@ function mesLegible(mes: string): string {
 }
 
 export default function ReportesPage() {
-  // Estado global unificado: reacciona a la carga masiva de Excel.
-  const { monthlyRevenue, inventory, sales, purchases, businessName } = useDashboard();
-  const hasData = monthlyRevenue.length > 0 || inventory.length > 0 || sales.length > 0;
+  const { businessName } = useDashboard();
+  const { permisos, esAdministrador } = useRolSesion();
+  // Gateo de UI (el servidor revalida con RLS / tengo_permiso).
+  const puedeInventario = esAdministrador || permisos.includes("inventario");
 
   // Histórico diario del MES EN CURSO leído directamente de `ventas` (no de
   // `cortes_caja`): así el desglose por método sale aunque el corte de un día no
@@ -131,115 +140,104 @@ export default function ReportesPage() {
     [ventasMes, hoy],
   );
 
-  // Proyección del próximo mes (media móvil simple de 3 meses) de ingresos y
-  // egresos, con la alerta de caja resultante.
-  const projections = useMemo(
-    () => getMonthlyProjections(sales, purchases),
-    [sales, purchases],
-  );
-  const surplus = projections.cashFlow >= 0;
+  // ── Reporte financiero (RPC get_financial_report_summary) ─────────────────
+  // Periodo actual = últimos 30 días de negocio (Bogotá); el anterior es la
+  // ventana de igual largo inmediatamente previa (para las variaciones).
+  const [reporte, setReporte] = useState<FinancialReportSummary | null>(null);
+  const [anterior, setAnterior] = useState<FinancialReportSummary | null>(null);
+  const [cargandoFin, setCargandoFin] = useState(true);
+  const [errorFin, setErrorFin] = useState<ErrorFinanzas | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [modal, setModal] = useState<ModalAbierto>(null);
 
-  // Métricas financieras derivadas de los ingresos vivos.
-  const annualRevenue = monthlyRevenue.reduce((s, m) => s + m.amount, 0);
-  const operatingCosts = Math.round(annualRevenue * 0.375);
-  const netProfit = annualRevenue - operatingCosts;
-
-  // "Más vendidos" derivado del inventario cargado (proxy: valor en stock).
-  const topProducts = [...inventory]
-    .map((p) => ({ name: p.name, units: p.stock, revenue: p.stock * p.price }))
-    .sort((a, b) => b.revenue - a.revenue)
-    .slice(0, 5);
-
-  // Ingresos por canal: derivados de las ventas vivas (excluye reembolsos).
-  const revenueBySegment = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const s of sales) {
-      if (s.status === "Reembolsado") continue;
-      totals.set(s.channel, (totals.get(s.channel) ?? 0) + s.amount);
-    }
-    const grand = [...totals.values()].reduce((a, b) => a + b, 0);
-    return [...totals.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([label, amount], i) => ({
-        label,
-        value: grand > 0 ? Math.round((amount / grand) * 100) : 0,
-        color: SEGMENT_COLORS[i % SEGMENT_COLORS.length],
-      }));
-  }, [sales]);
-
-  // Proyección de crecimiento: meses reales (estado global) + proyección
-  // de los meses restantes del año usando la tasa de crecimiento observada.
-  const projection = useMemo<ProjectionPoint[]>(() => {
-    const real: ProjectionPoint[] = monthlyRevenue.map((m) => ({
-      month: m.month,
-      value: m.amount,
-      projected: false,
-    }));
-    if (real.length === 0) return [];
-
-    let growth = 1.08; // respaldo si no hay suficientes puntos.
-    if (real.length >= 2) {
-      let sum = 0;
-      let n = 0;
-      for (let i = 1; i < real.length; i++) {
-        if (real[i - 1].value > 0) {
-          sum += real[i].value / real[i - 1].value;
-          n++;
-        }
+  // Cada ejecución del efecto tiene su propio flag `vigente`: si llegan dos
+  // refrescos seguidos (p. ej. dos guardados), el cleanup del anterior lo
+  // apaga y solo se aplica la respuesta del ÚLTIMO.
+  useEffect(() => {
+    let vigente = true;
+    const fin = hoyNegocioISO();
+    const ini = desplazarDia(fin, -(DIAS_PERIODO - 1));
+    const finPrev = desplazarDia(ini, -1);
+    const iniPrev = desplazarDia(ini, -DIAS_PERIODO);
+    void Promise.allSettled([
+      getFinancialReportSummary(ini, fin),
+      getFinancialReportSummary(iniPrev, finPrev),
+    ]).then(([act, prev]) => {
+      if (!vigente) return;
+      if (act.status === "fulfilled") {
+        setReporte(act.value);
+        setErrorFin(null);
+      } else {
+        // Se conserva el último reporte bueno (si lo hay) y se avisa del fallo.
+        const e: unknown = act.reason;
+        setErrorFin({
+          kind: e instanceof FinanzasError ? e.kind : "unknown",
+          mensaje: mensajeError(e),
+        });
       }
-      if (n > 0) growth = sum / n;
-    }
-
-    const used = new Set(real.map((r) => r.month));
-    let last = real[real.length - 1].value;
-    const projected: ProjectionPoint[] = YEAR_MONTHS.filter((m) => !used.has(m)).map((month) => {
-      last = Math.round(last * growth);
-      return { month, value: last, projected: true };
+      setAnterior(prev.status === "fulfilled" ? prev.value : null);
+      setCargandoFin(false);
     });
 
-    return [...real, ...projected];
-  }, [monthlyRevenue]);
+    return () => {
+      // Desmontaje o nuevo refresco: invalida la respuesta en vuelo.
+      vigente = false;
+    };
+  }, [refreshToken]);
 
-  // ── Geometría del SVG derivada de la proyección viva ──────────────────────
-  const {
-    realLine,
-    projLine,
-    areaPath,
-    points: projPoints,
-    target,
-  } = useMemo(() => {
-    if (projection.length === 0) {
-      return { realLine: "", projLine: "", areaPath: "", points: [] as { x: number; y: number; projected: boolean; month: string }[], target: 0 };
-    }
-    const n = Math.max(1, projection.length - 1);
-    const maxVal = axisScale(Math.max(0, ...projection.map((d) => d.value))).top || 1;
-    const xFor = (i: number) => PAD + (i / n) * (W - PAD * 2);
-    const yFor = (v: number) => H - PAD - (v / maxVal) * (H - PAD * 2);
+  // onSaved de los modales: marca "cargando" y dispara un nuevo RPC.
+  const refrescar = () => {
+    setCargandoFin(true);
+    setRefreshToken((t) => t + 1);
+  };
+  const cerrarModal = () => setModal(null);
 
-    const coordsFor = (from: number, to: number) =>
-      projection
-        .slice(from, to)
-        .map((d, k) => `${xFor(from + k).toFixed(1)},${yFor(d.value).toFixed(1)}`)
-        .join(" ");
+  const settingsActuales = useMemo<FinancialSettings | null>(
+    () =>
+      reporte
+        ? {
+            ownerSalaryTarget: safe(reporte.meta.settings.owner_salary_target),
+            reserveFundMonths: safe(reporte.meta.settings.reserve_fund_months),
+            defaultGrossMarginPct: safe(reporte.meta.settings.default_gross_margin_pct),
+          }
+        : null,
+    [reporte],
+  );
 
-    const realCount = projection.filter((d) => !d.projected).length;
-    const realLine = coordsFor(0, realCount);
-    // Solapar 1 punto para dar continuidad entre la línea real y la proyectada.
-    const projLine = coordsFor(Math.max(0, realCount - 1), projection.length);
-    const areaPath = `M ${PAD},${H - PAD} L ${realLine.split(" ").join(" L ")} L ${xFor(realCount - 1).toFixed(1)},${H - PAD} Z`;
+  const top = reporte?.top_products ?? [];
+  const masVendido = top.length > 0 ? top[0] : null;
 
-    const points = projection.map((d, i) => ({
-      x: xFor(i),
-      y: yFor(d.value),
-      projected: d.projected,
-      month: d.month,
-    }));
-
-    return { realLine, projLine, areaPath, points, target: projection[projection.length - 1].value };
-  }, [projection]);
+  const acciones = (
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => setModal("salida")}
+        aria-label="Registrar salida"
+        className="inline-flex h-9 touch-manipulation items-center gap-1.5 rounded-lg bg-violet-600 px-3 text-sm font-semibold text-white transition hover:bg-violet-500 active:scale-95"
+      >
+        <Plus className="h-4 w-4" aria-hidden="true" />
+        <span className="hidden sm:inline">Registrar Salida</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setModal("autoconsumo")}
+        disabled={!puedeInventario}
+        aria-label="Registrar autoconsumo"
+        title={puedeInventario ? "Autoconsumo a costo" : "Necesitas el permiso de inventario"}
+        className="inline-flex h-9 touch-manipulation items-center gap-1.5 rounded-lg border border-zinc-700 px-3 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Coffee className="h-4 w-4" aria-hidden="true" />
+        <span className="hidden sm:inline">Autoconsumo</span>
+      </button>
+    </div>
+  );
 
   return (
-    <PageShell title="Reportes" subtitle={`${businessName} · Analítica avanzada y proyecciones`}>
+    <PageShell
+      title="Reportes"
+      subtitle={`${businessName} · Salud del negocio y billetera del dueño`}
+      action={acciones}
+    >
       {/* ── Cierre de turno (corte de caja del POS) ── */}
       <section className="mb-6 rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6">
         <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
@@ -386,271 +384,165 @@ export default function ReportesPage() {
         )}
       </section>
 
-      {!hasData ? (
-        <EmptyState message="Carga un archivo Excel para generar tu analítica y proyecciones." />
-      ) : (
+
+      {/* ── Reporte financiero en dos capas ── */}
       <div className="space-y-6">
-        {/* Balance general */}
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <MetricCard
-            label="Ingresos Anuales"
-            value={formatCOP(annualRevenue)}
-            delta="+18.3%"
-            deltaGood
-            deltaCaption="vs. año anterior"
-            tone="violet"
-            icon={
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 2v20" />
-                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-              </svg>
-            }
-          />
-          <MetricCard
-            label="Costos Operativos"
-            value={formatCOP(operatingCosts)}
-            delta="+5.1%"
-            deltaGood={false}
-            deltaCaption="vs. año anterior"
-            tone="amber"
-            icon={
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 3v18h18" />
-                <path d="m19 15-5-5-4 4-3-3" />
-              </svg>
-            }
-          />
-          <MetricCard
-            label="Utilidad Neta"
-            value={formatCOP(netProfit)}
-            delta="+22.6%"
-            deltaGood
-            tone="emerald"
-            icon={
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <path d="M12 6v12" />
-                <path d="M15.5 9.5a3.5 3.5 0 0 0-3.5-2c-2 0-3.5 1-3.5 2.5S10 14 12 14s3.5.5 3.5 2-1.5 2.5-3.5 2.5a3.5 3.5 0 0 1-3.5-2" />
-              </svg>
-            }
-          />
-          <MetricCard
-            label="EBITDA"
-            value="38.9%"
-            delta="+2.3%"
-            deltaGood
-            deltaCaption="margen operativo"
-            tone="fuchsia"
-            icon={
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 20V10" />
-                <path d="M18 20V4" />
-                <path d="M6 20v-4" />
-              </svg>
-            }
-          />
-        </section>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-zinc-500">
+            {reporte ? (
+              <>
+                Periodo: <span className="tabular-nums">{reporte.meta.start_date}</span> a{" "}
+                <span className="tabular-nums">{reporte.meta.end_date}</span> · {safe(reporte.meta.days)} días ·
+                variaciones frente a los {DIAS_PERIODO} días previos
+              </>
+            ) : (
+              `Últimos ${DIAS_PERIODO} días`
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={refrescar}
+            disabled={cargandoFin}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 px-2.5 py-1 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50"
+          >
+            {cargandoFin ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Actualizar
+          </button>
+        </div>
 
-        {/* Proyecciones Financieras (media móvil simple · próximo mes) */}
-        <section>
-          <div className="mb-4 flex items-baseline justify-between gap-3">
-            <h2 className="text-sm font-semibold text-zinc-100">Proyecciones Financieras</h2>
-            <p className="text-xs text-zinc-500">
-              Media móvil de {Math.max(projections.monthsAnalyzed.income, projections.monthsAnalyzed.expenses) || 0} meses · próximo mes
-            </p>
-          </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <MetricCard
-              label="Proyección Ingresos"
-              value={formatCOP(projections.incomeProjection)}
-              deltaCaption={`Base: ${projections.monthsAnalyzed.income} mes(es) de ventas`}
-              delta="Próximo mes"
-              deltaGood
-              tone="emerald"
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 3v18h18" />
-                  <path d="m7 14 4-4 3 3 5-6" />
-                  <path d="M17 7h4v4" />
-                </svg>
-              }
-            />
-            <MetricCard
-              label="Proyección Egresos"
-              value={formatCOP(projections.expenseProjection)}
-              deltaCaption={`Base: ${projections.monthsAnalyzed.expenses} mes(es) de compras`}
-              delta="Próximo mes"
-              deltaGood={false}
-              tone="amber"
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 3v18h18" />
-                  <path d="m7 8 4 4 3-3 5 6" />
-                  <path d="M17 15h4v-4" />
-                </svg>
-              }
-            />
-            <MetricCard
-              label="Alerta de Caja"
-              value={projections.alert}
-              delta={`${surplus ? "+" : ""}${formatCOP(projections.cashFlow)}`}
-              deltaGood={surplus}
-              deltaCaption="flujo neto proyectado"
-              tone={surplus ? "emerald" : "fuchsia"}
-              icon={
-                surplus ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M20 6 9 17l-5-5" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
-                    <path d="M12 9v4" />
-                    <path d="M12 17h.01" />
-                  </svg>
-                )
-              }
-            />
-          </div>
-        </section>
-
-        {/* Proyección de crecimiento */}
-        <section className="relative overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6">
-          <div className="glow-orb pointer-events-none absolute -right-28 -top-28 h-80 w-80 [--glow:rgba(124,58,237,0.1)]" />
-          <div className="relative mb-6 flex flex-wrap items-start justify-between gap-3">
+        {errorFin && (
+          <div
+            role="alert"
+            className={`flex items-start gap-3 rounded-xl border p-4 text-sm ${
+              errorFin.kind === "migration_missing"
+                ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                : "border-red-500/30 bg-red-500/10 text-red-200"
+            }`}
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <div>
-              <h3 className="text-sm font-medium text-zinc-400">Proyección de crecimiento anual</h3>
-              <p className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">
-                {formatCOP(target)} <span className="text-sm font-normal text-zinc-500">meta a fin de año</span>
+              <p className="font-medium">
+                {errorFin.kind === "migration_missing"
+                  ? "Falta activar el módulo financiero en la base de datos."
+                  : reporte
+                    ? "No se pudo actualizar el reporte; se muestran los últimos datos cargados."
+                    : "No se pudo cargar el reporte financiero."}
               </p>
-            </div>
-            <div className="flex items-center gap-4 text-xs">
-              <span className="inline-flex items-center gap-1.5 text-zinc-400">
-                <span className="h-2 w-3 rounded-full bg-violet-500" /> Real
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-zinc-400">
-                <span className="h-2 w-3 rounded-full bg-fuchsia-400/60 [background:repeating-linear-gradient(90deg,rgb(232_121_249)_0_4px,transparent_4px_7px)]" />
-                Proyectado
-              </span>
+              <p className="mt-0.5 text-xs opacity-80">{errorFin.mensaje}</p>
             </div>
           </div>
+        )}
 
-          <div className="relative">
-            <svg viewBox={`0 0 ${W} ${H}`} className="h-64 w-full" preserveAspectRatio="none">
-              <defs>
-                <linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="rgb(139 92 246)" stopOpacity="0.35" />
-                  <stop offset="100%" stopColor="rgb(139 92 246)" stopOpacity="0" />
-                </linearGradient>
-              </defs>
+        {!reporte ? (
+          cargandoFin ? (
+            <p className="flex items-center justify-center gap-2 rounded-xl border border-violet-500/15 bg-zinc-900/50 py-16 text-sm text-zinc-500">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              Calculando el reporte financiero…
+            </p>
+          ) : null
+        ) : (
+          <>
+            <CapaSalud reporte={reporte} onCompletarCostos={() => setModal("costos")} />
+            <CapaBilletera reporte={reporte} puedeAjustes={esAdministrador} onSaved={refrescar} />
 
-              {/* Cuadrícula horizontal */}
-              {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-                const y = PAD + f * (H - PAD * 2);
-                return <line key={f} x1={PAD} y1={y} x2={W - PAD} y2={y} stroke="rgb(39 39 42)" strokeWidth={1} />;
-              })}
+            {/* Ventas diarias interactivas (30 días) */}
+            <section className="rounded-xl border border-violet-500/15 bg-zinc-900/50 p-5 sm:p-6">
+              <h2 className="mb-1 text-sm font-semibold text-zinc-100">Ventas diarias · últimos 30 días</h2>
+              <VentasDiariasChart serie={reporte.daily_series} ventasMes={ventasMes} hoy={hoy} />
+            </section>
 
-              {/* Área bajo la curva real */}
-              <path d={areaPath} fill="url(#areaFill)" />
-
-              {/* Línea real */}
-              <polyline
-                points={realLine}
-                fill="none"
-                stroke="rgb(139 92 246)"
-                strokeWidth={2.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
+            {/* Ingresos / Costos / Egresos desplegables */}
+            <section>
+              <h2 className="mb-3 text-sm font-semibold text-zinc-100">Desglose del periodo</h2>
+              <PanelesDesglose
+                actual={reporte}
+                anterior={anterior}
+                refreshToken={refreshToken}
+                onCompletarCostos={() => setModal("costos")}
               />
+            </section>
 
-              {/* Línea proyectada (punteada) */}
-              <polyline
-                points={projLine}
-                fill="none"
-                stroke="rgb(232 121 249)"
-                strokeWidth={2.5}
-                strokeDasharray="2 6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-
-              {/* Puntos */}
-              {projPoints.map((p) => (
-                <circle
-                  key={p.month}
-                  cx={p.x}
-                  cy={p.y}
-                  r={3}
-                  fill={p.projected ? "rgb(232 121 249)" : "rgb(139 92 246)"}
-                  stroke="rgb(9 9 11)"
-                  strokeWidth={2}
-                />
-              ))}
-            </svg>
-
-            <div className="mt-2 flex justify-between px-1 text-[11px] text-zinc-500">
-              {projPoints.map((p) => (
-                <span key={p.month} className="flex-1 text-center">
-                  {p.month}
-                </span>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Segmentos + productos top */}
-        <section className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-          {/* Ingresos por canal */}
-          <div className="relative min-w-0 overflow-hidden rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6 lg:col-span-2">
-            <div className="glow-orb pointer-events-none absolute -left-20 -bottom-20 h-56 w-56 [--glow:rgba(192,38,211,0.1)]" />
-            <h3 className="relative text-sm font-semibold text-zinc-100">Ingresos por canal</h3>
-            <p className="relative mt-0.5 text-xs text-zinc-500">Distribución del último trimestre</p>
-
-            <div className="relative mt-6 space-y-4">
-              {revenueBySegment.map((s) => (
-                <div key={s.label}>
-                  <div className="mb-1.5 flex items-center justify-between text-xs">
-                    <span className="text-zinc-300">{s.label}</span>
-                    <span className="tabular-nums text-zinc-500">{s.value}%</span>
+            {/* Métricas operativas: producto más vendido + top */}
+            <section className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+              <div className="min-w-0 rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6 lg:col-span-2">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <Crown className="h-4 w-4 text-violet-400" aria-hidden="true" />
+                  Producto más vendido
+                </h3>
+                {masVendido ? (
+                  <div className="mt-4">
+                    <p className="truncate text-lg font-semibold text-zinc-50">{masVendido.name}</p>
+                    <dl className="mt-3 grid grid-cols-3 gap-3 text-sm">
+                      <div>
+                        <dt className="text-[11px] text-zinc-500">Unidades</dt>
+                        <dd className="tabular-nums text-zinc-100">{safe(masVendido.units).toLocaleString("es-CO")}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[11px] text-zinc-500">Ingresos</dt>
+                        <dd className="tabular-nums text-zinc-100">{cop(masVendido.revenue)}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[11px] text-zinc-500">Utilidad bruta</dt>
+                        <dd className="tabular-nums text-zinc-100">{cop(masVendido.gross_profit)}</dd>
+                      </div>
+                    </dl>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
-                    <div
-                      className={`h-full rounded-full ${s.color} shadow-[0_0_10px_-1px_rgba(139,92,246,0.8)]`}
-                      style={{ width: `${s.value}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+                ) : (
+                  <p className="mt-4 text-sm text-zinc-500">Aún no hay ventas con detalle en el periodo.</p>
+                )}
+              </div>
 
-          {/* Productos más vendidos */}
-          <div className="min-w-0 rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6 lg:col-span-3">
-            <h3 className="text-sm font-semibold text-zinc-100">Productos más vendidos</h3>
-            <p className="mt-0.5 text-xs text-zinc-500">Ranking por ingresos generados</p>
-
-            <ul className="mt-4 space-y-1">
-              {topProducts.map((p, i) => (
-                <li
-                  key={p.name}
-                  className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-zinc-800/40"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-violet-500/10 text-xs font-semibold text-violet-300 ring-1 ring-violet-500/20">
-                      {i + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-zinc-100">{p.name}</p>
-                      <p className="text-xs text-zinc-500">{p.units} unidades</p>
-                    </div>
-                  </div>
-                  <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-100">{formatCOP(p.revenue)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
+              <div className="min-w-0 rounded-xl border border-violet-500/15 bg-zinc-900/50 p-6 lg:col-span-3">
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <Trophy className="h-4 w-4 text-violet-400" aria-hidden="true" />
+                  Top productos
+                </h3>
+                <p className="mt-0.5 text-xs text-zinc-500">Por unidades vendidas en el periodo (netas de devoluciones)</p>
+                {top.length === 0 ? (
+                  <p className="mt-4 text-sm text-zinc-500">Sin ventas con detalle en el periodo.</p>
+                ) : (
+                  <ul className="mt-4 space-y-1">
+                    {top.map((p, i) => (
+                      <li
+                        key={`${p.product_id ?? "comun"}-${p.name}`}
+                        className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-zinc-800/40"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-violet-500/10 text-xs font-semibold text-violet-300 ring-1 ring-violet-500/20">
+                            {i + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-zinc-100">{p.name}</p>
+                            <p className="text-xs text-zinc-500">
+                              {safe(p.units).toLocaleString("es-CO")} unidades · utilidad {cop(p.gross_profit)}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-100">{cop(p.revenue)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          </>
+        )}
       </div>
+
+      {modal === "salida" && <RegistrarSalidaModal onClose={cerrarModal} onSaved={refrescar} />}
+      {modal === "autoconsumo" && <AutoconsumoModal onClose={cerrarModal} onSaved={refrescar} />}
+      {modal === "costos" && settingsActuales && (
+        <CompletarCostosModal
+          settings={settingsActuales}
+          puedeMargen={esAdministrador}
+          puedeCostos={puedeInventario}
+          onClose={cerrarModal}
+          onSaved={refrescar}
+        />
       )}
     </PageShell>
   );
