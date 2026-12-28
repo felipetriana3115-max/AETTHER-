@@ -15,7 +15,10 @@ import {
   Wallet,
   type LucideIcon,
 } from "lucide-react";
-import { saveFinancialSettings, type FinancialReportSummary, type FinancialSettings } from "../../lib/finanzas";
+import {
+  MESES_CONSTRUCCION_RESERVA,
+  saveFinancialSettings,
+  type FinancialReportSummary, type FinancialSettings } from "../../lib/finanzas";
 import { cop, mensajeError, pctTxt, safe } from "./ui";
 
 // ── Capa 1: salud real del minimercado ──────────────────────────────────────
@@ -141,9 +144,6 @@ function Operador({ icono: Icono }: { icono: LucideIcon }) {
 }
 
 // ── Capa 2: billetera del dueño ─────────────────────────────────────────────
-
-/** Meses en que se propone construir el fondo de reserva. */
-const MESES_CONSTRUCCION_RESERVA = 6;
 
 type CapaBilleteraProps = {
   reporte: FinancialReportSummary;

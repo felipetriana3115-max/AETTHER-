@@ -79,6 +79,9 @@ export const DEFAULT_FINANCIAL_SETTINGS: Readonly<FinancialSettings> = {
   defaultGrossMarginPct: 25,
 };
 
+/** Meses en que se propone construir el fondo de reserva (Capa 2 y PDF). */
+export const MESES_CONSTRUCCION_RESERVA = 6;
+
 export interface SelfConsumptionInput {
   productId: string;
   quantity: number;

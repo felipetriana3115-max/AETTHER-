@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Coffee, Crown, Loader2, Plus, RefreshCw, Trophy } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Coffee, Crown, FileDown, Loader2, Plus, RefreshCw, Trophy } from "lucide-react";
 import PageShell from "../components/PageShell";
 import { useDashboard } from "../components/DashboardProvider";
 import { formatCOP } from "../lib/data-model";
@@ -10,6 +10,8 @@ import { useRolSesion } from "../lib/useRol";
 import {
   FinanzasError,
   getFinancialReportSummary,
+  listCashExpenses,
+  type CashExpense,
   type FinancialReportSummary,
   type FinancialSettings,
 } from "../lib/finanzas";
@@ -27,7 +29,16 @@ import CompletarCostosModal from "../components/finanzas/CompletarCostosModal";
 import VentasDiariasChart from "../components/finanzas/VentasDiariasChart";
 import PanelesDesglose from "../components/finanzas/PanelesDesglose";
 import { CapaBilletera, CapaSalud } from "../components/finanzas/CapasFinancieras";
+import SimuladorFinanciero from "../components/finanzas/SimuladorFinanciero";
 import { cop, mensajeError, safe } from "../components/finanzas/ui";
+import {
+  baseDesdeReporte,
+  calcularSimulacion,
+  mismasEntradas,
+  normalizarSim,
+  type SimInputs,
+} from "../lib/simulador";
+import { construirReportePdf, descargarArchivoPdf, nombreArchivoReporte } from "../lib/reporte-pdf";
 
 /** Día sin una sola venta: la fila del histórico existe igual, en cero. */
 const DIA_VACIO: VentasHoyPorMetodo = {
@@ -204,11 +215,73 @@ export default function ReportesPage() {
     [reporte],
   );
 
+  // ── Simulador "¿Qué pasa si...?" ──────────────────────────────────────────
+  // `simEditado` = null → el simulador sigue los datos reales (y se actualiza
+  // solo al refrescar el reporte). Al tocar un valor se fija el escenario.
+  const simBase = useMemo(() => baseDesdeReporte(reporte), [reporte]);
+  const [simEditado, setSimEditado] = useState<SimInputs | null>(null);
+  const simValores = simEditado ?? simBase.inputs;
+  const simResultado = useMemo(() => calcularSimulacion(simValores), [simValores]);
+  const simActivo = simEditado !== null && !mismasEntradas(simEditado, simBase.inputs);
+
+  // ── Descarga del informe PDF ──────────────────────────────────────────────
+  const [generandoPdf, setGenerandoPdf] = useState(false);
+  const [errorPdf, setErrorPdf] = useState<string | null>(null);
+  const generandoPdfRef = useRef(false);
+
+  async function descargarPdf() {
+    // Ref (no solo estado) para cortar dobles toques antes del re-render.
+    if (!reporte || generandoPdfRef.current) return;
+    generandoPdfRef.current = true;
+    setGenerandoPdf(true);
+    setErrorPdf(null);
+    try {
+      // El detalle de salidas es complementario: si falla, el PDF sale igual
+      // con un aviso en esa sección.
+      let salidas: CashExpense[] | null = null;
+      let salidasError: string | null = null;
+      try {
+        salidas = await listCashExpenses(reporte.meta.start_date, reporte.meta.end_date);
+      } catch (e) {
+        salidasError = mensajeError(e);
+      }
+      const pdf = construirReportePdf({
+        negocio: businessName,
+        reporte,
+        salidas,
+        salidasError,
+        simulador: simActivo ? { inputs: simValores, resultado: simResultado } : null,
+        generadoEn: new Date(),
+      });
+      descargarArchivoPdf(pdf, nombreArchivoReporte(businessName, reporte.meta.tenant_id, reporte.meta.end_date));
+    } catch (e) {
+      setErrorPdf(mensajeError(e));
+    } finally {
+      generandoPdfRef.current = false;
+      setGenerandoPdf(false);
+    }
+  }
+
   const top = reporte?.top_products ?? [];
   const masVendido = top.length > 0 ? top[0] : null;
 
   const acciones = (
     <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => void descargarPdf()}
+        disabled={!reporte || generandoPdf}
+        aria-label="Descargar PDF"
+        title={reporte ? "Descargar informe en PDF" : "Espera a que cargue el reporte"}
+        className="inline-flex h-9 touch-manipulation items-center gap-1.5 rounded-lg border border-zinc-700 px-3 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {generandoPdf ? (
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        ) : (
+          <FileDown className="h-4 w-4" aria-hidden="true" />
+        )}
+        <span className="hidden sm:inline">Descargar PDF</span>
+      </button>
       <button
         type="button"
         onClick={() => setModal("salida")}
@@ -414,6 +487,23 @@ export default function ReportesPage() {
           </button>
         </div>
 
+        {errorPdf && (
+          <div role="alert" className="flex items-start gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">No se pudo generar el PDF.</p>
+              <p className="mt-0.5 text-xs opacity-80">{errorPdf}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorPdf(null)}
+              className="shrink-0 rounded-md px-2 py-1 text-xs font-medium hover:bg-red-500/10"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
         {errorFin && (
           <div
             role="alert"
@@ -448,6 +538,16 @@ export default function ReportesPage() {
           <>
             <CapaSalud reporte={reporte} onCompletarCostos={() => setModal("costos")} />
             <CapaBilletera reporte={reporte} puedeAjustes={esAdministrador} onSaved={refrescar} />
+
+            {/* Simulador financiero (cálculo local, sin red) */}
+            <SimuladorFinanciero
+              base={simBase}
+              valores={simValores}
+              resultado={simResultado}
+              activo={simActivo}
+              onChange={(v) => setSimEditado(normalizarSim(v))}
+              onReset={() => setSimEditado(null)}
+            />
 
             {/* Ventas diarias interactivas (30 días) */}
             <section className="rounded-xl border border-violet-500/15 bg-zinc-900/50 p-5 sm:p-6">
