@@ -13,6 +13,7 @@
 import { createBrowserClient } from "@supabase/ssr";
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { limpiarCatalogoRAM } from "./offline/catalogo-ram";
+import { darDeBajaDispositivo } from "./notifications/baja-dispositivo";
 
 /**
  * Cliente Supabase (browser), inicializado de forma **perezosa**.
@@ -171,6 +172,9 @@ export function clearSession(): void {
   // no alcanza. Sin esto, el siguiente usuario del mismo navegador podría
   // escanear contra el inventario del anterior.
   limpiarCatalogoRAM();
+  // Apaga las alertas push de este dispositivo: en una tablet compartida, el
+  // siguiente usuario no debe ver las cifras del dueño. No bloquea el logout.
+  void darDeBajaDispositivo().catch((e) => console.warn("[auth] Alertas push sin desactivar:", e));
   // Cierra también la sesión de Supabase. Sin esto, `supabase.auth.getUser()`
   // seguiría devolviendo el usuario anterior (y su empresa) hasta el próximo
   // login, y el provider recargaría datos del tenant que se acaba de cerrar.

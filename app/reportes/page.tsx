@@ -29,6 +29,7 @@ import CompletarCostosModal from "../components/finanzas/CompletarCostosModal";
 import VentasDiariasChart from "../components/finanzas/VentasDiariasChart";
 import PanelesDesglose from "../components/finanzas/PanelesDesglose";
 import { CapaBilletera, CapaSalud } from "../components/finanzas/CapasFinancieras";
+import AccionDesdeUrl from "../components/notificaciones/AccionDesdeUrl";
 import SimuladorFinanciero from "../components/finanzas/SimuladorFinanciero";
 import { cop, mensajeError, safe } from "../components/finanzas/ui";
 import {
@@ -633,6 +634,7 @@ export default function ReportesPage() {
         )}
       </div>
 
+      <AccionDesdeUrl onAccion={(a) => a === "costos" && setModal("costos")} />
       {modal === "salida" && <RegistrarSalidaModal onClose={cerrarModal} onSaved={refrescar} />}
       {modal === "autoconsumo" && <AutoconsumoModal onClose={cerrarModal} onSaved={refrescar} />}
       {modal === "costos" && settingsActuales && (

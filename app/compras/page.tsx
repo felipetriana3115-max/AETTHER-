@@ -4,6 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import PageShell from "../components/PageShell";
 import MetricCard from "../components/MetricCard";
 import EmptyState from "../components/EmptyState";
+import AccionDesdeUrl from "../components/notificaciones/AccionDesdeUrl";
 import NewOrderForm from "../components/NewOrderForm";
 import CompraComunForm, { COMPRA_COMUN, type CompraComunInput } from "./CompraComunForm";
 import { useDashboard, type NewPurchase } from "../components/DashboardProvider";
@@ -226,6 +227,12 @@ export default function ComprasPage() {
 
   return (
     <PageShell title="Compras" subtitle={`${businessName} · Abastecimiento y proveedores`}>
+      <AccionDesdeUrl
+        onAccion={(a) => {
+          if (a === "nueva-orden") setFormOpen(true);
+          else if (a === "compra-comun") setComunOpen(true);
+        }}
+      />
       <NewOrderForm
         open={formOpen}
         suppliers={suppliers}
