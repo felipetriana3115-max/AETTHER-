@@ -11,9 +11,9 @@ type Clave = keyof PreferenciasUsuario;
 const CATEGORIAS: ReadonlyArray<{ clave: Clave; etiqueta: string; ayuda: string }> = [
   { clave: "push", etiqueta: "Push en todos mis dispositivos", ayuda: "Apágalo para recibir todo solo en la campana" },
   { clave: "compras", etiqueta: "Compras por rotación", ayuda: "Qué reponer, qué no comprar y órdenes demoradas" },
-  { clave: "billetera", etiqueta: "Billetera del dueño", ayuda: "Retiros, gastos fuera de lo normal y fondo de reserva" },
+  { clave: "billetera", etiqueta: "Billetera del dueño", ayuda: "Retiros, gastos por revisar o disminuir y fondo de reserva" },
   { clave: "costos", etiqueta: "Costos incompletos", ayuda: "Costos estimados y ventas registradas como “Varios”" },
-  { clave: "equilibrio", etiqueta: "Punto de equilibrio", ayuda: "Meta diaria y avance del mes" },
+  { clave: "equilibrio", etiqueta: "Punto de equilibrio", ayuda: "Meta diaria y ventas que faltan para cubrir los gastos del mes" },
 ];
 
 /** Pausa general e interruptores por categoría. Cada cambio se guarda al instante. */

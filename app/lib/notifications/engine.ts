@@ -16,7 +16,7 @@
 import type { FinancialReportSummary, ISODate } from "../finanzas";
 import { desplazarDia } from "../analitica-ventas";
 import { formatCOP } from "../data-model";
-import { baseDesdeReporte, calcularSimulacion } from "../simulador";
+import { DIAS_MES, baseDesdeReporte, calcularSimulacion } from "../simulador";
 
 // ── Tipos de salida (espejo de los CHECK de public.notifications) ────────────
 
@@ -156,6 +156,8 @@ export const UMBRALES = {
   gastoVecesMediana: 2.5,
   gastoPctUtilidad: 0.1,
   gastosSubenPct: 25,
+  /** El aumento de un rubro debe pesar esto sobre todo lo que salió para avisar. */
+  gastoRevisarPeso: 0.05,
 } as const;
 
 const MAX_PRODUCTOS = 20;
@@ -453,10 +455,57 @@ export function cajaLibreFinal(r: FinancialReportSummary, mesesReserva: number) 
   return { excedente, aporteIdeal, aporte, cajaLibre: excedente - aporte };
 }
 
-const notaEstimado = (r: FinancialReportSummary): string =>
-  fin(r.cogs_coverage.estimated_pct) >= UMBRALES.costosEstimadosPct
-    ? ` El ${Math.round(fin(r.cogs_coverage.estimated_pct))} % de los costos es estimado, así que la cifra es aproximada.`
-    : "";
+function notaEstimado(r: FinancialReportSummary, minimo: number = UMBRALES.costosEstimadosPct): string {
+  const pct = fin(r.cogs_coverage.estimated_pct);
+  if (pct <= 0 || pct < minimo) return "";
+  const cuanto = pct < 1 ? "Menos del 1 %" : `El ${Math.round(pct)} %`;
+  return ` ${cuanto} de los costos es estimado, así que la cifra es aproximada.`;
+}
+
+export interface DesvioGasto {
+  rubro: string;
+  actual: number;
+  previo: number;
+  /** Cuánto subió frente a los 30 días anteriores (COP). */
+  aumento: number;
+  /** null si en la línea base el rubro estaba en cero. */
+  alzaPct: number | null;
+}
+
+/**
+ * Rubros que subieron frente a los 30 días anteriores, del mayor aumento al menor.
+ * Sin salidas en la línea base no hay con qué comparar y no se señala nada.
+ */
+export function gastosPorRevisar(
+  actual: FinancialReportSummary,
+  anterior: FinancialReportSummary | null | undefined,
+): { operativos: DesvioGasto[]; retiros: DesvioGasto[] } {
+  const salidas = (r: FinancialReportSummary) =>
+    fin(r.layer1_store_health.operating_expenses) + fin(r.layer2_owner_wallet.total_withdrawals);
+  if (!anterior || salidas(anterior) <= 0) return { operativos: [], retiros: [] };
+
+  const minimo = salidas(actual) * UMBRALES.gastoRevisarPeso;
+  const medir = (rubro: string, a: number, p: number): DesvioGasto[] => {
+    const [act, previo] = [fin(a), fin(p)];
+    const aumento = act - previo;
+    const alzaPct = previo > 0 ? (aumento / previo) * 100 : null;
+    const desviado = aumento > 0 && aumento >= minimo && (alzaPct === null || alzaPct >= UMBRALES.gastosSubenPct);
+    return desviado ? [{ rubro, actual: act, previo, aumento, alzaPct }] : [];
+  };
+  const [a1, p1] = [actual.layer1_store_health, anterior.layer1_store_health];
+  const [a2, p2] = [actual.layer2_owner_wallet, anterior.layer2_owner_wallet];
+  const porAumento = (a: DesvioGasto, b: DesvioGasto) => b.aumento - a.aumento;
+  return {
+    operativos: [
+      ...medir("Gastos del local", a1.store_expenses, p1.store_expenses),
+      ...medir("Otros", a1.other_expenses, p1.other_expenses),
+    ].sort(porAumento),
+    retiros: [
+      ...medir("Retiros", a2.cash_draws, p2.cash_draws),
+      ...medir("Autoconsumo", a2.self_consumption_at_cost, p2.self_consumption_at_cost),
+    ].sort(porAumento),
+  };
+}
 
 function insightsBilletera(e: EntradaMotor): AgentInsight[] {
   const out: AgentInsight[] = [];
@@ -551,16 +600,35 @@ function insightsBilletera(e: EntradaMotor): AgentInsight[] {
   const gastoAct = fin(e.reporte.layer1_store_health.operating_expenses);
   const gastoPrev = fin(e.anterior?.layer1_store_health.operating_expenses);
   const alza = gastoPrev > 0 ? ((gastoAct - gastoPrev) / gastoPrev) * 100 : 0;
-  if (alza >= UMBRALES.gastosSubenPct) {
+  const suben = alza >= UMBRALES.gastosSubenPct;
+  // Si la billetera ya avisó por los retiros, no se repiten aquí.
+  const retirosAvisados = retiros > 0 && out.some((i) => i.dedupeKey === "billetera:rojo" || i.dedupeKey === "billetera:cerca");
+  const revisar = gastosPorRevisar(e.reporte, e.anterior);
+  const desvios = [...revisar.operativos, ...(retirosAvisados ? [] : revisar.retiros)].sort(
+    (a, b) => b.aumento - a.aumento,
+  );
+  if (suben || desvios.length > 0) {
+    const d = desvios[0];
+    const total = suben ? `Van ${pesos(gastoAct)} en los últimos 30 días, frente a ${pesos(gastoPrev)} en los 30 anteriores.` : "";
+    const detalle =
+      desvios.length > 0
+        ? `Para revisar, frente a los 30 días anteriores: ${desvios
+            .map((x) => `${x.rubro}, ${pesos(x.actual)} (antes ${pesos(x.previo)})`)
+            .join("; ")}. Volver a ese nivel te dejaría ${pesos(desvios.reduce((n, x) => n + x.aumento, 0))} más después de gastos y retiros.`
+        : "";
     out.push(
       crear(e, {
         dedupeKey: "gastos:suben",
         category: "billetera",
         severity: "warning",
-        severityScore: alza,
+        severityScore: Math.max(alza, ...desvios.map((x) => x.alzaPct ?? 100)),
         repetirTrasDias: 7,
-        title: `Los gastos del local subieron ${Math.round(alza)} %`,
-        message: `Van ${pesos(gastoAct)} en los últimos 30 días, frente a ${pesos(gastoPrev)} en los 30 anteriores.`,
+        title: suben
+          ? `Los gastos del local subieron ${Math.round(alza)} %`
+          : desvios.length > 1
+            ? `Revisa ${desvios.length} salidas de dinero que subieron`
+            : `Revisa ${d.rubro}: ${d.alzaPct === null ? `van ${pesos(d.actual)} y antes no había` : `subió ${Math.round(d.alzaPct)} %`}`,
+        message: [total, detalle].filter(Boolean).join(" "),
         actionType: "open_reports",
       }),
     );
@@ -624,10 +692,71 @@ function metaDiaria(r: FinancialReportSummary): number | null {
   return entradas.gastosFijosMes > 0 && !estimado.ventaDiaria && diario > 0 ? diario : null;
 }
 
+export interface CoberturaMes {
+  /** Ventas de un mes completo que cubren los gastos: gastos / margen. */
+  ventasRequeridas: number;
+  /** Ventas que faltan desde hoy, descontando la ganancia bruta ya lograda. */
+  ventasFaltantes: number;
+  /** Días de calendario que quedan en el mes, contando hoy. */
+  diasRestantes: number;
+  /** Venta diaria necesaria desde hoy para cubrir el mes. */
+  diariaNecesaria: number;
+  margenPct: number;
+  /** true si alguna parte del costo del periodo es estimada. */
+  estimado: boolean;
+}
+
+/**
+ * Ventas necesarias para cubrir los gastos del mes con el margen de los últimos
+ * 30 días. Null sin gastos, sin ventas o con margen <= 0: no hay cifra honesta.
+ */
+export function coberturaMes(
+  r: FinancialReportSummary,
+  mes: FinancialReportSummary,
+  hoy: ISODate,
+): CoberturaMes | null {
+  const diario = metaDiaria(r);
+  if (diario === null) return null;
+  const { entradas, estimado } = simulacionReal(r);
+  const [anio, nMes, dia] = hoy.split("-").map(Number);
+  const diasRestantes = new Date(Date.UTC(anio, nMes, 0)).getUTCDate() - dia + 1;
+  const porGanar = Math.max(0, entradas.gastosFijosMes - fin(mes.layer1_store_health.gross_profit));
+  const ventasFaltantes = porGanar / (entradas.margenPct / 100);
+  return {
+    ventasRequeridas: diario * DIAS_MES,
+    ventasFaltantes,
+    diasRestantes,
+    diariaNecesaria: ventasFaltantes / diasRestantes,
+    margenPct: entradas.margenPct,
+    estimado: estimado.margenPct,
+  };
+}
+
+const porcentaje = (n: number): string => `${String(Number(fin(n).toFixed(1))).replace(".", ",")} %`;
+
 function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
+  const { entradas, estimado, resultado } = simulacionReal(e.reporte);
+  const gastos = entradas.gastosFijosMes;
+  if (gastos > 0 && !estimado.ventaDiaria && !resultado.margenValido) {
+    return [
+      crear(e, {
+        dedupeKey: "equilibrio:sin-margen",
+        category: "equilibrio",
+        severity: "warning",
+        repetirTrasDias: 7,
+        title: "No se puede calcular cuánto vender para cubrir los gastos",
+        message: `Según los costos registrados, tus ventas de los últimos 30 días no dejaron ganancia bruta. Puede haber datos incompletos: revisa los costos y precios de tus productos.${notaEstimado(e.reporte, 0)}`,
+        actionType: estimado.margenPct ? "open_complete_costs" : "open_reports",
+      }),
+    ];
+  }
   const diario = metaDiaria(e.reporte);
   if (diario === null) return [];
-  const gastos = simulacionReal(e.reporte).entradas.gastosFijosMes;
+  const cobertura = e.mes ? coberturaMes(e.reporte, e.mes, e.hoy) : null;
+  const nota = notaEstimado(e.reporte, 0);
+  const conMargen = cobertura
+    ? ` con tu margen ${cobertura.estimado ? "estimado" : "real"} de ${porcentaje(cobertura.margenPct)}`
+    : "";
 
   const ganado = fin(e.mes?.layer1_store_health.gross_profit);
   const mesKey = e.hoy.slice(0, 7);
@@ -639,7 +768,7 @@ function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
         severity: "positive",
         repetirTrasDias: 31,
         title: "Ya alcanzaste el punto de equilibrio del mes",
-        message: `La ganancia bruta del mes (${pesos(ganado)}) ya cubre los gastos de los últimos 30 días (${pesos(gastos)}). Lo que vendas desde hoy deja utilidad.${notaEstimado(e.reporte)}`,
+        message: `La ganancia bruta del mes (${pesos(ganado)}) ya cubre los gastos de los últimos 30 días (${pesos(gastos)}). Lo que vendas desde hoy deja utilidad.${nota}`,
         actionType: "open_reports",
       }),
     ];
@@ -652,7 +781,7 @@ function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
         severity: "positive",
         repetirTrasDias: 31,
         title: "Estás por alcanzar el punto de equilibrio",
-        message: `Te faltan ${pesos(gastos - ganado)} de ganancia bruta este mes para cubrir ${pesos(gastos)}, los gastos de los últimos 30 días.${notaEstimado(e.reporte)}`,
+        message: `Te faltan ${pesos(gastos - ganado)} de ganancia bruta este mes para cubrir ${pesos(gastos)}, los gastos de los últimos 30 días${cobertura ? `: unos ${pesos(cobertura.ventasFaltantes)} en ventas${conMargen}` : ""}.${nota}`,
         actionType: "open_reports",
       }),
     ];
@@ -662,16 +791,27 @@ function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
   const desde = desplazarDia(e.hoy, -7);
   const semana = e.reporte.daily_series.filter((d) => d.date >= desde && d.date < e.hoy);
   const promedio = semana.reduce((s, d) => s + fin(d.revenue), 0) / Math.max(1, semana.length);
-  if (semana.length === 7 && promedio < diario) {
+  const necesaria = cobertura?.diariaNecesaria ?? 0;
+  const objetivo = Math.max(diario, necesaria);
+  if (semana.length === 7 && promedio < objetivo) {
+    const ritmo = `En los últimos 7 días vendiste ${pesos(promedio)} diarios en promedio.`;
+    const message = cobertura
+      ? `${ritmo} Cubrir ${pesos(gastos)} de gastos pide ${pesos(cobertura.ventasRequeridas)} en ventas al mes${conMargen}. Este mes faltan ${pesos(cobertura.ventasFaltantes)}: ${pesos(necesaria)} diarios, ${cobertura.diasRestantes === 1 ? "solo queda hoy" : `en los ${cobertura.diasRestantes} días que quedan contando hoy`}.${
+          promedio >= necesaria ? ` A tu ritmo alcanzas este mes, pero sigues bajo el equilibrio de ${pesos(diario)} al día.` : ""
+        }`
+      : `${ritmo} Necesitas ${pesos(diario)} al día para cubrir los gastos del local.`;
     return [
       crear(e, {
         dedupeKey: "equilibrio:debajo",
         category: "equilibrio",
         severity: "warning",
-        severityScore: ((diario - promedio) / diario) * 100,
+        severityScore: ((objetivo - promedio) / objetivo) * 100,
         repetirTrasDias: 7,
-        title: "Estás vendiendo por debajo del punto de equilibrio",
-        message: `En los últimos 7 días vendiste ${pesos(promedio)} diarios en promedio. Necesitas ${pesos(diario)} al día para cubrir los gastos del local.${notaEstimado(e.reporte)}`,
+        title:
+          promedio < diario
+            ? "Estás vendiendo por debajo del punto de equilibrio"
+            : "A este ritmo no cubres los gastos del mes",
+        message: `${message}${nota}`,
         actionType: "open_reports",
       }),
     ];

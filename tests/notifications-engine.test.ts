@@ -6,6 +6,8 @@ import {
   agregarSinExistencias,
   cajaLibreFinal,
   clasificarCompras,
+  coberturaMes,
+  gastosPorRevisar,
   generarInsights,
   generarResumenCierre,
   generarResumenManana,
@@ -21,6 +23,10 @@ type Cifras = {
   bruta?: number;
   gastos?: number;
   retiros?: number;
+  /** Parte de `gastos` registrada como "Otros". */
+  otros?: number;
+  /** Parte de `retiros` que es autoconsumo. */
+  autoconsumo?: number;
   estimado?: number | null;
   ventaDiaria?: number;
   hoy?: { revenue: number; gross: number; opex: number; n: number };
@@ -32,6 +38,7 @@ type Cifras = {
 function reporte(c: Cifras = {}): FinancialReportSummary {
   const { ingresos = 30_000_000, bruta = 9_000_000, gastos = 3_000_000, retiros = 1_000_000 } = c;
   const estimado = c.estimado === undefined ? 0 : c.estimado;
+  const { otros = 0, autoconsumo = 0 } = c;
   const utilidad = bruta - gastos;
   const verde = utilidad > 0 && retiros <= utilidad;
   return {
@@ -59,11 +66,11 @@ function reporte(c: Cifras = {}): FinancialReportSummary {
     layer1_store_health: {
       net_revenue: ingresos, cogs: ingresos - bruta, gross_profit: bruta,
       gross_margin_pct: ingresos > 0 ? (bruta / ingresos) * 100 : null,
-      store_expenses: gastos, other_expenses: 0, operating_expenses: gastos,
+      store_expenses: gastos - otros, other_expenses: otros, operating_expenses: gastos,
       operating_profit: utilidad, operating_margin_pct: null, inventory_purchases_cash: 0,
     },
     layer2_owner_wallet: {
-      cash_draws: retiros, self_consumption_at_cost: 0, total_withdrawals: retiros,
+      cash_draws: retiros - autoconsumo, self_consumption_at_cost: autoconsumo, total_withdrawals: retiros,
       available_profit: utilidad, surplus_after_withdrawals: utilidad - retiros,
       salary_target_monthly: 0, salary_target_period: 0, salary_coverage_pct: null,
       traffic_light: verde ? "green" : "red",
@@ -198,7 +205,7 @@ test("equilibrio: logrado, cerca y por debajo", () => {
   assert.deepEqual(eq({ mes: reporte({ bruta: 2_800_000 }) }), ["equilibrio:cerca:2027-01"]);
   // margen 30 % y 3M de gastos → equilibrio de ~333.333 diarios
   assert.deepEqual(eq({ reporte: reporte({ ventaDiaria: 300_000 }), mes: reporte({ bruta: 1 }) }), ["equilibrio:debajo"]);
-  assert.deepEqual(eq({ reporte: reporte({ ventaDiaria: 340_000 }), mes: reporte({ bruta: 1 }) }), []);
+  assert.deepEqual(eq({ reporte: reporte({ ventaDiaria: 340_000 }), mes: reporte({ ingresos: 5_000_000, bruta: 1_500_000 }) }), []);
   assert.deepEqual(eq({ reporte: reporte({ gastos: 0 }), mes: reporte({ bruta: 1 }) }), []);
 });
 
@@ -305,4 +312,63 @@ test("el margen estimado se dice con su porcentaje y sin ventas no hay meta", ()
   assert.match(r.message, /al menos .*333\.333\. El 80 % de los costos es estimado/);
   const sinVentas = generarResumenManana(entrada({ rotacion: aceite, reporte: reporte({ ingresos: 0, bruta: 0 }) }))!;
   assert.doesNotMatch(sinVentas.message, /Meta/);
+});
+
+test("ventas requeridas: gastos entre margen, descontando lo ya ganado en el mes", () => {
+  // Margen 30 %, gastos 3M → 10M al mes. Ya ganó 1,2M: faltan 1,8M / 0,30 = 6M en 17 días.
+  const mes = reporte({ ingresos: 4_000_000, bruta: 1_200_000 });
+  const c = coberturaMes(reporte(), mes, HOY)!;
+  assert.deepEqual([c.ventasRequeridas, c.ventasFaltantes, c.diasRestantes].map(Math.round), [10_000_000, 6_000_000, 17]);
+  assert.equal(Math.round(c.diariaNecesaria), 352_941);
+  assert.equal(coberturaMes(reporte(), mes, "2027-02-28")!.diasRestantes, 1);
+  assert.equal(coberturaMes(reporte(), reporte(), HOY)!.ventasFaltantes, 0);
+
+  // 340.000 supera el equilibrio diario (333.333), pero no alcanza para este mes.
+  const tarjetas = generarInsights(entrada({ reporte: reporte({ ventaDiaria: 340_000 }), mes })).filter((i) => i.category === "equilibrio");
+  assert.deepEqual(tarjetas.map((i) => [i.dedupeKey, i.severity]), [["equilibrio:debajo", "warning"]]);
+  assert.match(tarjetas[0].title, /no cubres los gastos del mes/);
+  assert.match(tarjetas[0].message, /10\.000\.000 en ventas al mes con tu margen real de 30 %.*6\.000\.000.*352\.941 diarios/);
+  assert.doesNotMatch(tarjetas[0].message, /estimado/);
+});
+
+test("margen estimado se rotula y margen cero o negativo no inventa cifra", () => {
+  const mes = reporte({ ingresos: 4_000_000, bruta: 1_200_000 });
+  const est = generarInsights(entrada({ reporte: reporte({ ventaDiaria: 300_000, estimado: 12 }), mes })).find((i) => i.category === "equilibrio")!;
+  assert.match(est.message, /margen estimado de 30 %.*El 12 % de los costos es estimado/);
+
+  for (const bruta of [0, -500_000]) {
+    const r = reporte({ bruta, estimado: 40 });
+    assert.equal(coberturaMes(r, mes, HOY), null);
+    const eq = generarInsights(entrada({ reporte: r, mes })).filter((i) => i.category === "equilibrio");
+    assert.deepEqual(eq.map((i) => [i.dedupeKey, i.actionType]), [["equilibrio:sin-margen", "open_complete_costs"]]);
+    assert.match(eq[0].message, /datos incompletos/);
+    assert.doesNotMatch(eq[0].message, /\$|NaN|Infinity/);
+  }
+  // Sin ventas, el margen de respaldo (25 %) no se usa como si fuera real.
+  const sinVentas = reporte({ ingresos: 0, bruta: 0 });
+  assert.equal(coberturaMes(sinVentas, mes, HOY), null);
+  assert.ok(!claves(entrada({ reporte: sinVentas, mes })).some((k) => k.startsWith("equilibrio")));
+});
+
+test("gastos por revisar: una sola tarjeta con los rubros desviados", () => {
+  const de = (r: FinancialReportSummary, anterior: FinancialReportSummary) =>
+    generarInsights(entrada({ reporte: r, anterior })).filter((i) => i.dedupeKey === "gastos:suben");
+
+  // "Otros" se triplica aunque el total solo suba 20 %.
+  const [otros, ...mas] = de(reporte({ gastos: 3_000_000, otros: 750_000 }), reporte({ gastos: 2_500_000, otros: 250_000 }));
+  assert.equal(mas.length, 0);
+  assert.equal(otros.severity, "warning"); // nunca gasta una push
+  assert.equal(otros.title, "Revisa Otros: subió 200 %");
+  assert.match(otros.message, /750\.000 \(antes .*250\.000\).*500\.000 más/);
+
+  const [dueno] = de(reporte({ retiros: 3_000_000, autoconsumo: 1_000_000 }), reporte({ retiros: 1_000_000 }));
+  assert.match(dueno.title, /Revisa 2 salidas/);
+  assert.match(dueno.message, /Retiros.*Autoconsumo.*antes .*0\)/);
+
+  // La billetera en rojo ya habla de los retiros: no se repite.
+  assert.deepEqual(de(reporte({ retiros: 7_000_000 }), reporte()), []);
+  // Aumento pequeño frente a todo lo que salió, y periodo sin línea base.
+  assert.deepEqual(de(reporte({ otros: 150_000 }), reporte({ gastos: 2_950_000, otros: 100_000 })), []);
+  assert.deepEqual(gastosPorRevisar(reporte(), reporte({ gastos: 0, retiros: 0 })), { operativos: [], retiros: [] });
+  assert.deepEqual(gastosPorRevisar(reporte(), null), { operativos: [], retiros: [] });
 });
