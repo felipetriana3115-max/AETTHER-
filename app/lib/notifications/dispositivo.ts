@@ -4,6 +4,7 @@
  */
 
 import { supabase } from "../auth";
+import { decodificarClaveVapid, exigirPuntoP256 } from "./clave-vapid";
 
 export type EstadoDispositivo =
   | "activo"
@@ -48,16 +49,6 @@ export async function estadoDispositivo(): Promise<EstadoDispositivo> {
   return fila.data && pref.data?.push_enabled !== false ? "activo" : "inactivo";
 }
 
-function claveServidor(): Uint8Array<ArrayBuffer> {
-  const clave = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-  if (!clave) throw new Error("Las alertas aún no están configuradas en el servidor.");
-  const base64 = clave.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(clave.length / 4) * 4, "=");
-  const bin = atob(base64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
-
 const mismaClave = (a: ArrayBuffer | null, b: Uint8Array): boolean => {
   const x = a ? new Uint8Array(a) : null;
   return x !== null && x.length === b.length && x.every((v, i) => v === b[i]);
@@ -82,10 +73,12 @@ function registroListo(): Promise<ServiceWorkerRegistration> {
  * desde un toque: iPhone y Firefox rechazan el permiso si no hay gesto.
  */
 export async function activarDispositivo(): Promise<EstadoDispositivo> {
-  const clave = claveServidor();
+  const clave = decodificarClaveVapid(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY);
   const permiso = await Notification.requestPermission();
   if (permiso !== "granted") return permiso === "denied" ? "bloqueado" : "inactivo";
 
+  // Después del permiso: un `await` antes podría perder el gesto en iPhone.
+  await exigirPuntoP256(clave);
   const registro = await registroListo();
   let sub = await registro.pushManager.getSubscription();
   // Si se rotaron las claves VAPID, la suscripción vieja ya no sirve.
