@@ -19,7 +19,7 @@
 // hacerlo, `activate` purga las cachés viejas (app-shell + estáticos) y con
 // `skipWaiting`+`clients.claim` el SW nuevo toma control, forzando que los clientes
 // dejen de correr el bundle anterior (que era lo que mostraba el falso "sincronizado").
-const VERSION = "aether-pos-v3";
+const VERSION = "aether-pos-v4";
 const APP_SHELL = `${VERSION}-shell`;
 const STATIC = `${VERSION}-static`;
 const OFFLINE_URL = "/dashboard/pos";
@@ -49,6 +49,59 @@ self.addEventListener("activate", (event) => {
         keys.filter((k) => !k.startsWith(VERSION)).map((k) => caches.delete(k)),
       );
       await self.clients.claim();
+    })(),
+  );
+});
+
+/*
+ * Notificaciones push. El servidor manda { title, body, url, tag }.
+ * SIEMPRE se muestra algo: los navegadores retiran el permiso a los sitios que
+ * reciben una push y no la enseñan.
+ */
+self.addEventListener("push", (event) => {
+  let datos = {};
+  try {
+    datos = event.data ? event.data.json() : {};
+  } catch {
+    // Mensaje ilegible: se muestra el aviso genérico.
+  }
+  event.waitUntil(
+    self.registration.showNotification(datos.title || "Aether", {
+      body: datos.body || "Tienes una novedad en tu negocio.",
+      icon: "/icon-192.png",
+      tag: datos.tag, // una alerta nueva del mismo tipo reemplaza a la anterior
+      renotify: Boolean(datos.tag),
+      lang: "es-CO",
+      data: { url: datos.url },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  // Solo rutas propias: una URL externa cae al inicio.
+  let destino = new URL("/", self.location.origin);
+  try {
+    const url = new URL(event.notification.data?.url || "/", self.location.origin);
+    if (url.origin === self.location.origin) destino = url;
+  } catch {
+    // URL inválida: se queda el inicio.
+  }
+  event.waitUntil(
+    (async () => {
+      const ventanas = await self.clients.matchAll({ type: "window" });
+      // No se navega sobre la caja: podría haber un cobro a medias.
+      const libre = ventanas.find((v) => !new URL(v.url).pathname.startsWith("/dashboard/pos"));
+      if (libre) {
+        try {
+          await libre.focus();
+          await libre.navigate(destino.href);
+          return;
+        } catch {
+          // Ventana que este SW no controla: se abre una nueva.
+        }
+      }
+      await self.clients.openWindow(destino.href);
     })(),
   );
 });
