@@ -83,12 +83,16 @@ function statusLabel(key: DeviceKey, s: DeviceSettings): { text: string; active:
     const p = s.printer;
     return { text: p.autoPrint ? "Auto-impresión" : "Activa", active: true };
   }
+  if (key === "scale") {
+    const { connection, unit } = s.scale;
+    return { text: `${connection === "serial" ? "Serial" : "Manual"} · ${unit}`, active: true };
+  }
   return { text: "Activo", active: true };
 }
 
 export default function DevicesSection() {
   const { showToast } = useDashboard();
-  const { settings, patch, hydrated } = useDeviceSettings();
+  const { settings, patch, save, hydrated } = useDeviceSettings();
   // Identidad del recibo: por tenant, en Supabase (sobrevive al logout).
   const { tirilla, patch: patchTirilla, saveNow: saveTirillaNow } = useTirilla((msg) =>
     showToast("No se pudo guardar la tirilla", msg),
@@ -112,7 +116,13 @@ export default function DevicesSection() {
       case "drawer":
         return <CashDrawerConfig settings={settings.drawer} onPatch={(c) => patch("drawer", c)} />;
       case "scale":
-        return <ScaleConfig settings={settings.scale} onPatch={(c) => patch("scale", c)} />;
+        return (
+          <ScaleConfig
+            settings={settings.scale}
+            onPatch={(c) => patch("scale", c)}
+            onSave={(c) => save("scale", c)}
+          />
+        );
     }
   };
 

@@ -141,6 +141,23 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
  *  (ver `clearSession`/`purgeDashboardCache` en auth.ts). */
 export const DEVICES_KEY = "mi-dashboard-erp:devices:v1";
 
+/** Velocidades que ofrece la tarjeta Báscula. */
+export const SCALE_BAUD_RATES = [9600, 19200, 38400, 115200];
+
+/** Descarta valores corruptos campo a campo, sin apagar la báscula por ello. */
+function sanitizeScale(saved: Partial<ScaleSettings> | undefined): ScaleSettings {
+  const d = DEFAULT_DEVICE_SETTINGS.scale;
+  const s = { ...d, ...saved };
+  return {
+    enabled: s.enabled === true,
+    connection: s.connection === "serial" ? "serial" : "manual",
+    unit: s.unit === "g" || s.unit === "lb" ? s.unit : "kg",
+    baudRate: SCALE_BAUD_RATES.includes(s.baudRate) ? s.baudRate : d.baudRate,
+    factor: Number.isFinite(s.factor) && s.factor > 0 ? s.factor : d.factor,
+    stableOnly: s.stableOnly !== false,
+  };
+}
+
 /** Lee la configuración guardada, fusionándola con los valores por defecto. */
 export function loadDeviceSettings(): DeviceSettings {
   if (typeof window === "undefined") return DEFAULT_DEVICE_SETTINGS;
@@ -153,24 +170,28 @@ export function loadDeviceSettings(): DeviceSettings {
       printer: { ...DEFAULT_DEVICE_SETTINGS.printer, ...saved.printer },
       scanner: { ...DEFAULT_DEVICE_SETTINGS.scanner, ...saved.scanner },
       drawer: { ...DEFAULT_DEVICE_SETTINGS.drawer, ...saved.drawer },
-      scale: { ...DEFAULT_DEVICE_SETTINGS.scale, ...saved.scale },
+      scale: sanitizeScale(saved.scale),
     };
   } catch {
     return DEFAULT_DEVICE_SETTINGS;
   }
 }
 
-function saveDeviceSettings(settings: DeviceSettings): void {
+/** Devuelve `false` si el navegador rechazó el guardado (cuota, modo privado). */
+function saveDeviceSettings(settings: DeviceSettings): boolean {
   try {
-    window.localStorage.setItem(DEVICES_KEY, JSON.stringify(settings));
+    const json = JSON.stringify(settings);
+    window.localStorage.setItem(DEVICES_KEY, json);
+    return window.localStorage.getItem(DEVICES_KEY) === json;
   } catch {
-    // Cuota excedida o modo privado → se ignora el guardado.
+    return false;
   }
 }
 
 /**
  * Hook con estado hidratado desde localStorage. Devuelve la configuración y un
  * `patch(device, cambios)` que actualiza un dispositivo sin pisar los demás.
+ * `save` hace lo mismo, pero escribe en el acto e informa si quedó guardado.
  */
 export function useDeviceSettings() {
   const [settings, setSettings] = useState<DeviceSettings>(DEFAULT_DEVICE_SETTINGS);
@@ -186,6 +207,16 @@ export function useDeviceSettings() {
     saveDeviceSettings(settings);
   }, [hydrated, settings]);
 
+  // Otra pestaña guardó: se adopta su versión. Sin esto, el siguiente cambio de
+  // esta pestaña reescribiría el blob viejo y volvería a apagar la báscula.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === DEVICES_KEY && e.newValue) setSettings(loadDeviceSettings());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   const patch = useCallback(
     <K extends keyof DeviceSettings>(device: K, changes: Partial<DeviceSettings[K]>) => {
       setSettings((prev) => ({ ...prev, [device]: { ...prev[device], ...changes } }));
@@ -193,7 +224,16 @@ export function useDeviceSettings() {
     [],
   );
 
-  return { settings, patch, hydrated };
+  const save = useCallback(
+    <K extends keyof DeviceSettings>(device: K, changes: Partial<DeviceSettings[K]>): boolean => {
+      const next = { ...settings, [device]: { ...settings[device], ...changes } };
+      setSettings(next);
+      return saveDeviceSettings(next);
+    },
+    [settings],
+  );
+
+  return { settings, patch, save, hydrated };
 }
 
 // ── Helpers de hardware (Web APIs, con detección de soporte) ─────────────────

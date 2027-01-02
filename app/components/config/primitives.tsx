@@ -33,7 +33,7 @@ type TextFieldProps = {
   hint?: string;
   disabled?: boolean;
   type?: "text" | "tel" | "number";
-  inputMode?: "text" | "tel" | "numeric";
+  inputMode?: "text" | "tel" | "numeric" | "decimal";
 };
 
 export function TextField({
