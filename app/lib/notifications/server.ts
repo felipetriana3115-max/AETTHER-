@@ -14,10 +14,13 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { desplazarDia, diaNegocioDeVenta } from "../analitica-ventas";
-import { MESES_CONSTRUCCION_RESERVA, type FinancialReportSummary, type ISODate } from "../finanzas";
+import type { FinancialReportSummary, ISODate } from "../finanzas";
+import { MESES_CONSTRUCCION_RESERVA } from "../simulador";
+import { DIAS_VISIBLES } from "./badge";
 import {
   ACCIONES,
   PREFERENCIAS_POR_DEFECTO,
+  agregarSinExistencias,
   generarInsights,
   generarResumenCierre,
   generarResumenManana,
@@ -31,7 +34,8 @@ import {
 import { momentoBogota, seleccionar, type Momento, type Previa } from "./planificador";
 
 export type Suscripcion = { id: string; endpoint: string; p256dh: string; auth: string };
-export type MensajePush = { title: string; body: string; url: string; tag: string };
+/** `badgeCount`: no leídas del destinatario; se omite si no se pudo contar. */
+export type MensajePush = { title: string; body: string; url: string; tag: string; badgeCount?: number };
 export type Franja = "morning" | "critical" | "closing";
 /** "muerta" = el navegador ya no acepta esa suscripción (404/410). */
 export type ResultadoEnvio = "ok" | "muerta" | "error";
@@ -120,6 +124,21 @@ async function leerDatos(
             .range(a, b),
       )
     : Promise.resolve([]);
+  // Lo que la caja muestra en negativo (o agotado bajo su mínimo) aunque no rote.
+  const sinExistencias = completa
+    ? todas<{ id: string; descripcion: string; stock_actual: number | string; stock_minimo: number | string | null }>(
+        "sin existencias",
+        (a, b) =>
+          db
+            .from("productos")
+            .select("id, descripcion, stock_actual, stock_minimo")
+            .eq("empresa_id", empresaId)
+            .is("deleted_at", null)
+            .or("stock_actual.lt.0,and(stock_actual.eq.0,stock_minimo.gt.0)")
+            .order("id", { ascending: true })
+            .range(a, b),
+      )
+    : Promise.resolve([]);
   const rotacion = completa
     ? (async () =>
         exigir<DatosRotacion>(
@@ -129,13 +148,14 @@ async function leerDatos(
     : Promise.resolve(null);
 
   // Mismos periodos que Reportes: 30 días móviles y los 30 previos.
-  const [actual, anterior, mes, rot, ords, gs] = await Promise.all([
+  const [actual, anterior, mes, rot, ords, gs, sinStock] = await Promise.all([
     reporte(desplazarDia(hoy, -29), hoy),
     completa ? reporte(desplazarDia(hoy, -59), desplazarDia(hoy, -30)) : null,
     completa ? reporte(`${hoy.slice(0, 7)}-01`, hoy) : null,
     rotacion,
     ordenes,
     gastos,
+    sinExistencias,
   ]);
 
   return {
@@ -144,7 +164,17 @@ async function leerDatos(
     reporte: actual,
     anterior,
     mes,
-    rotacion: rot,
+    rotacion:
+      rot &&
+      agregarSinExistencias(
+        rot,
+        sinStock.map((p) => ({
+          id: p.id,
+          nombre: p.descripcion,
+          stock: Number(p.stock_actual),
+          minimo: Number(p.stock_minimo ?? 0),
+        })),
+      ),
     mesesReserva: MESES_CONSTRUCCION_RESERVA,
     gastos: gs.map((g) => ({
       id: g.id,
@@ -319,6 +349,18 @@ async function intentarPush(
   return false;
 }
 
+/** Mismo conteo que la campana. Si falla, la push sale sin número. */
+async function contarSinLeer(ctx: Contexto, empresaId: string, userId: string): Promise<number | undefined> {
+  const { count, error } = await ctx.db
+    .from("notifications")
+    .select("id", { count: "exact", head: true })
+    .eq("empresa_id", empresaId)
+    .eq("user_id", userId)
+    .gte("created_at", new Date(ctx.ahora.getTime() - DIAS_VISIBLES * 86_400_000).toISOString())
+    .is("read_at", null);
+  return error ? undefined : (count ?? undefined);
+}
+
 async function entregar(
   ctx: Contexto,
   empresaId: string,
@@ -332,6 +374,7 @@ async function entregar(
     body: fila.message,
     url: fila.action_type === "none" ? "/" : ACCIONES[fila.action_type].ruta,
     tag: `aether-${franja}`,
+    badgeCount: await contarSinLeer(ctx, empresaId, admin.id),
   };
   const resultados = await Promise.all(
     admin.subs.map(async (s) => ({ s, r: await ctx.enviar(s, mensaje, franja).catch(() => "error" as const) })),

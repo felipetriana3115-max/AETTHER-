@@ -19,7 +19,7 @@
 // hacerlo, `activate` purga las cachés viejas (app-shell + estáticos) y con
 // `skipWaiting`+`clients.claim` el SW nuevo toma control, forzando que los clientes
 // dejen de correr el bundle anterior (que era lo que mostraba el falso "sincronizado").
-const VERSION = "aether-pos-v4";
+const VERSION = "aether-pos-v5";
 const APP_SHELL = `${VERSION}-shell`;
 const STATIC = `${VERSION}-static`;
 const OFFLINE_URL = "/dashboard/pos";
@@ -53,8 +53,19 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+/** Número en el ícono. Sin `badgeCount` válido se deja el que había. */
+async function pintarBadge(n) {
+  if (!Number.isInteger(n) || n < 0) return;
+  try {
+    if (n > 0) await self.navigator.setAppBadge?.(n);
+    else await self.navigator.clearAppBadge?.();
+  } catch {
+    // Sin soporte o sin permiso: la notificación sale igual.
+  }
+}
+
 /*
- * Notificaciones push. El servidor manda { title, body, url, tag }.
+ * Notificaciones push. El servidor manda { title, body, url, tag, badgeCount }.
  * SIEMPRE se muestra algo: los navegadores retiran el permiso a los sitios que
  * reciben una push y no la enseñan.
  */
@@ -66,14 +77,17 @@ self.addEventListener("push", (event) => {
     // Mensaje ilegible: se muestra el aviso genérico.
   }
   event.waitUntil(
-    self.registration.showNotification(datos.title || "Aether", {
-      body: datos.body || "Tienes una novedad en tu negocio.",
-      icon: "/icon-192.png",
-      tag: datos.tag, // una alerta nueva del mismo tipo reemplaza a la anterior
-      renotify: Boolean(datos.tag),
-      lang: "es-CO",
-      data: { url: datos.url },
-    }),
+    Promise.all([
+      self.registration.showNotification(datos.title || "Aether", {
+        body: datos.body || "Tienes una novedad en tu negocio.",
+        icon: "/icon-192.png",
+        tag: datos.tag, // una alerta nueva del mismo tipo reemplaza a la anterior
+        renotify: Boolean(datos.tag),
+        lang: "es-CO",
+        data: { url: datos.url },
+      }),
+      pintarBadge(datos.badgeCount),
+    ]),
   );
 });
 

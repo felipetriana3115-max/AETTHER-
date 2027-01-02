@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Info } from "lucide-react";
 import { darDeBajaDispositivo } from "../../lib/notifications/baja-dispositivo";
 import { activarDispositivo, estadoDispositivo, type EstadoDispositivo } from "../../lib/notifications/dispositivo";
+import { MAX_PUSH_DIA } from "../../lib/notifications/engine";
 import { ToggleRow } from "../config/primitives";
 import { mensajeError } from "../finanzas/ui";
 
@@ -69,7 +70,11 @@ export default function AlertasDispositivo() {
         <ToggleRow
           label="Alertas en este celular"
           description={
-            ocupado ? "Guardando…" : estado === "activo" ? "Activadas · máximo 3 al día" : "Recíbelas aunque Aether esté cerrada"
+            ocupado
+              ? "Guardando…"
+              : estado === "activo"
+                ? `Activadas · máximo ${MAX_PUSH_DIA} avisos push al día. El resto queda en esta lista.`
+                : "Recíbelas aunque Aether esté cerrada"
           }
           checked={estado === "activo"}
           disabled={estado === null || ocupado}

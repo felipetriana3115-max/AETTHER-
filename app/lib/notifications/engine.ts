@@ -160,12 +160,18 @@ export const UMBRALES = {
 
 const MAX_PRODUCTOS = 20;
 
+/** Una push por franja (mañana, crítica, cierre); lo garantiza `notif_reservar_push`. */
+export const MAX_PUSH_DIA = 3;
+
 // ── Utilidades ───────────────────────────────────────────────────────────────
 
 const fin = (n: number | null | undefined): number =>
   typeof n === "number" && Number.isFinite(n) ? n : 0;
 
 const pesos = (n: number): string => formatCOP(Math.round(fin(n)) || 0);
+
+/** Como lo muestra la caja, sin colas decimales en productos por peso. */
+const unidades = (n: number): string => String(Number(fin(n).toFixed(2)));
 
 const plural = (n: number, uno: string, varios: string): string => `${n} ${n === 1 ? uno : varios}`;
 
@@ -204,8 +210,30 @@ function crear(e: EntradaMotor, b: Borrador): AgentInsight {
 // ── Compras por rotación ─────────────────────────────────────────────────────
 
 export interface ClasificacionCompras {
-  comprar: Array<ProductoSugerido & { cobertura: number }>;
+  comprar: Array<ProductoSugerido & { cobertura: number; stock: number }>;
+  /** Stock negativo o bajo el mínimo que no entró en `comprar` (no rota o ya viene en camino). */
+  revisar: Array<ProductoSugerido & { stock: number }>;
   noComprar: Array<ProductoSugerido & { diasSinVenta: number | null; enOrden: number; frecuente: boolean }>;
+}
+
+/**
+ * `notif_rotacion_productos` omite los productos sin existencias que no se han
+ * vendido en 30 días ni están pedidos. Aquí se suman los que la caja muestra en
+ * negativo o agotados bajo su mínimo, sin repetir los que ya vienen.
+ */
+export function agregarSinExistencias(
+  rot: DatosRotacion,
+  filas: ReadonlyArray<{ id: string; nombre: string; stock: number; minimo: number }>,
+): DatosRotacion {
+  const vistos = new Set(rot.products.map((p) => p.product_id));
+  const extra = filas
+    .filter((f) => !vistos.has(f.id))
+    .map((f): ProductoRotacion => ({
+      product_id: f.id, name: f.nombre, stock: f.stock, min_stock: f.minimo, unit_cost: 0,
+      units_sold: 0, days_with_sales: 0, last_sale: null, pending_units: 0,
+      purchases_60d: 0, last_purchase: null, created_at: null,
+    }));
+  return { ...rot, products: [...rot.products, ...extra] };
 }
 
 /** Días desde el alta del producto, o null si la base no guarda la fecha. */
@@ -217,6 +245,7 @@ function antiguedad(p: ProductoRotacion, hoy: ISODate): number | null {
 export function clasificarCompras(rot: DatosRotacion, hoy: ISODate): ClasificacionCompras {
   const comprar: ClasificacionCompras["comprar"] = [];
   const noComprar: ClasificacionCompras["noComprar"] = [];
+  const revisar: ClasificacionCompras["revisar"] = [];
   /** Plata quieta por producto: solo sirve para ordenar. */
   const capital = new Map<string, number>();
 
@@ -226,7 +255,8 @@ export function clasificarCompras(rot: DatosRotacion, hoy: ISODate): Clasificaci
     // (mínimo 7, para que dos ventas el primer día no parezcan un furor).
     const ventana = edad === null ? rot.days : Math.min(rot.days, Math.max(7, edad + 1));
     const ritmo = fin(p.units_sold) / Math.max(1, ventana);
-    const stock = Math.max(0, fin(p.stock)); // el stock negativo cuenta como agotado
+    const real = fin(p.stock);
+    const stock = Math.max(0, real); // para pedir, el stock negativo cuenta como agotado
     const pendientes = Math.max(0, fin(p.pending_units));
     const disponible = stock + pendientes;
     const cobertura = ritmo > 0 ? disponible / ritmo : Infinity;
@@ -238,23 +268,48 @@ export function clasificarCompras(rot: DatosRotacion, hoy: ISODate): Clasificaci
         id: p.product_id,
         nombre: p.name,
         cobertura,
+        stock: real,
         cantidad,
         detalle:
           disponible <= 0
-            ? `Agotado · pide unas ${cantidad}`
+            ? `Agotado${real < 0 ? ` (stock: ${unidades(real)})` : ""} · pide unas ${cantidad}`
             : `${dias < 1 ? "Alcanza para menos de 1 día" : `Alcanza para ${plural(dias, "día", "días")}`} · pide unas ${cantidad}`,
       });
       continue;
     }
 
-    if (stock <= 0) continue;
+    if (real < 0) {
+      revisar.push({
+        id: p.product_id,
+        nombre: p.name,
+        stock: real,
+        detalle: `Stock: ${unidades(real)} · ${
+          pendientes > 0
+            ? `tienes ${unidades(pendientes)} por recibir en una orden`
+            : "registra la compra que falta o haz un conteo"
+        }`,
+      });
+      continue;
+    }
+
     const nuevo = edad !== null && edad < UMBRALES.diasProductoNuevo;
     const recienComprado =
       p.last_purchase !== null && diasEntre(p.last_purchase, hoy) < UMBRALES.diasProductoNuevo;
     const sinVentas = fin(p.units_sold) <= 0;
     // Sin ventas pero recién comprado: aún no tuvo oportunidad de venderse.
-    const estancado = sinVentas ? !nuevo && !recienComprado : !nuevo && cobertura > UMBRALES.coberturaExcesiva;
-    if (!estancado) continue;
+    const estancado = stock > 0 && (sinVentas ? !nuevo && !recienComprado : !nuevo && cobertura > UMBRALES.coberturaExcesiva);
+    if (!estancado) {
+      const minimo = Math.max(0, fin(p.min_stock));
+      if (minimo > 0 && disponible <= minimo) {
+        revisar.push({
+          id: p.product_id,
+          nombre: p.name,
+          stock: real,
+          detalle: `${stock > 0 ? `Quedan ${unidades(stock)}` : "Agotado"} · mínimo ${unidades(minimo)}`,
+        });
+      }
+      continue;
+    }
 
     capital.set(p.product_id, stock * Math.max(0, fin(p.unit_cost)));
     const diasSinVenta = p.last_sale ? diasEntre(p.last_sale, hoy) : null;
@@ -280,7 +335,8 @@ export function clasificarCompras(rot: DatosRotacion, hoy: ISODate): Clasificaci
       Number(b.frecuente) - Number(a.frecuente) ||
       (capital.get(b.id) ?? 0) - (capital.get(a.id) ?? 0),
   );
-  return { comprar, noComprar };
+  revisar.sort((a, b) => a.stock - b.stock || a.nombre.localeCompare(b.nombre));
+  return { comprar, noComprar, revisar };
 }
 
 export function ordenesDemoradas(
@@ -399,7 +455,7 @@ export function cajaLibreFinal(r: FinancialReportSummary, mesesReserva: number) 
 
 const notaEstimado = (r: FinancialReportSummary): string =>
   fin(r.cogs_coverage.estimated_pct) >= UMBRALES.costosEstimadosPct
-    ? " Parte de los costos es estimada, así que la cifra es aproximada."
+    ? ` El ${Math.round(fin(r.cogs_coverage.estimated_pct))} % de los costos es estimado, así que la cifra es aproximada.`
     : "";
 
 function insightsBilletera(e: EntradaMotor): AgentInsight[] {
@@ -558,12 +614,20 @@ function simulacionReal(r: FinancialReportSummary) {
   return { entradas: base.inputs, estimado: base.estimado, resultado: calcularSimulacion(base.inputs) };
 }
 
+/**
+ * Venta diaria de equilibrio con el margen del periodo. Null sin gastos, sin
+ * ventas (el margen sería el de respaldo, no uno real) o sin ganancia.
+ */
+function metaDiaria(r: FinancialReportSummary): number | null {
+  const { entradas, estimado, resultado } = simulacionReal(r);
+  const diario = fin(resultado.equilibrioDiario);
+  return entradas.gastosFijosMes > 0 && !estimado.ventaDiaria && diario > 0 ? diario : null;
+}
+
 function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
-  const { entradas, estimado, resultado } = simulacionReal(e.reporte);
-  const gastos = entradas.gastosFijosMes;
-  const diario = resultado.equilibrioDiario;
-  // Sin gastos registrados o sin ventas, el equilibrio no significa nada.
-  if (gastos <= 0 || estimado.ventaDiaria || diario === null || diario <= 0) return [];
+  const diario = metaDiaria(e.reporte);
+  if (diario === null) return [];
+  const gastos = simulacionReal(e.reporte).entradas.gastosFijosMes;
 
   const ganado = fin(e.mes?.layer1_store_health.gross_profit);
   const mesKey = e.hoy.slice(0, 7);
@@ -575,7 +639,7 @@ function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
         severity: "positive",
         repetirTrasDias: 31,
         title: "Ya alcanzaste el punto de equilibrio del mes",
-        message: `La ganancia bruta del mes (${pesos(ganado)}) ya cubre los gastos del local (${pesos(gastos)}). Lo que vendas desde hoy deja utilidad.`,
+        message: `La ganancia bruta del mes (${pesos(ganado)}) ya cubre los gastos de los últimos 30 días (${pesos(gastos)}). Lo que vendas desde hoy deja utilidad.${notaEstimado(e.reporte)}`,
         actionType: "open_reports",
       }),
     ];
@@ -588,7 +652,7 @@ function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
         severity: "positive",
         repetirTrasDias: 31,
         title: "Estás por alcanzar el punto de equilibrio",
-        message: `Te faltan ${pesos(gastos - ganado)} de ganancia bruta para cubrir los gastos del mes.`,
+        message: `Te faltan ${pesos(gastos - ganado)} de ganancia bruta este mes para cubrir ${pesos(gastos)}, los gastos de los últimos 30 días.${notaEstimado(e.reporte)}`,
         actionType: "open_reports",
       }),
     ];
@@ -607,7 +671,7 @@ function insightsEquilibrio(e: EntradaMotor): AgentInsight[] {
         severityScore: ((diario - promedio) / diario) * 100,
         repetirTrasDias: 7,
         title: "Estás vendiendo por debajo del punto de equilibrio",
-        message: `En los últimos 7 días vendiste ${pesos(promedio)} diarios en promedio. Necesitas ${pesos(diario)} al día para cubrir los gastos del local.`,
+        message: `En los últimos 7 días vendiste ${pesos(promedio)} diarios en promedio. Necesitas ${pesos(diario)} al día para cubrir los gastos del local.${notaEstimado(e.reporte)}`,
         actionType: "open_reports",
       }),
     ];
@@ -645,12 +709,15 @@ export function generarResumenManana(
   pref: Preferencias = PREFERENCIAS_POR_DEFECTO,
 ): AgentInsight | null {
   if (!pref.compras) return null;
-  const { comprar, noComprar } = e.rotacion
+  const { comprar, noComprar, revisar }: ClasificacionCompras = e.rotacion
     ? clasificarCompras(e.rotacion, e.hoy)
-    : { comprar: [], noComprar: [] };
+    : { comprar: [], noComprar: [], revisar: [] };
   const demoradas = ordenesDemoradas(e.ordenes ?? [], e.hoy);
   const quietosEnOrden = noComprar.filter((p) => p.enOrden > 0);
-  if (comprar.length === 0 && demoradas.length === 0 && quietosEnOrden.length === 0) return null;
+  // Los negativos van primero en la lista, para que el recorte nunca los esconda.
+  const negativos = [...revisar, ...comprar].filter((p) => p.stock < 0).sort((a, b) => a.stock - b.stock);
+  const bajos = revisar.filter((p) => p.stock >= 0);
+  if (comprar.length + revisar.length + demoradas.length + quietosEnOrden.length === 0) return null;
 
   const partes: string[] = [];
   if (comprar.length > 0) {
@@ -664,15 +731,29 @@ export function generarResumenManana(
       `revisa ${plural(quietosEnOrden.length, "producto pedido que no se está vendiendo", "productos pedidos que no se están vendiendo")}`,
     );
   }
+  if (negativos.length > 0) {
+    const n = negativos[0];
+    partes.push(
+      `cuadra ${plural(negativos.length, "producto", "productos")} con stock negativo (${
+        negativos.length > 1 ? "el mayor: " : ""
+      }${recortar(n.nombre, 60)}, ${unidades(n.stock)})`,
+    );
+  }
+  if (bajos.length > 0) partes.push(`tienes ${plural(bajos.length, "producto", "productos")} por debajo del mínimo`);
   if (demoradas.length > 0) partes.push(`tienes ${plural(demoradas.length, "orden demorada", "órdenes demoradas")}`);
+  const ultima = partes.pop();
+  const texto = partes.length > 0 ? `${partes.join(", ")} y ${ultima}` : ultima;
 
-  const { entradas, resultado } = simulacionReal(e.reporte);
+  const diario = pref.equilibrio ? metaDiaria(e.reporte) : null;
   const meta =
-    pref.equilibrio && entradas.gastosFijosMes > 0 && fin(resultado.equilibrioDiario) > 0
-      ? ` Meta de hoy: vender al menos ${pesos(fin(resultado.equilibrioDiario))}.`
-      : "";
+    diario !== null ? ` Meta de hoy: vender al menos ${pesos(diario)}.${notaEstimado(e.reporte)}` : "";
 
-  const lista = comprar.length > 0 ? comprar : quietosEnOrden;
+  const lista: ProductoSugerido[] = [
+    ...negativos,
+    ...comprar.filter((p) => p.stock >= 0),
+    ...bajos,
+    ...(comprar.length > 0 ? [] : quietosEnOrden),
+  ];
   const ids = (ps: readonly ProductoSugerido[]) => ps.map((p) => p.id).sort().join(",");
   return crear(e, {
     dedupeKey: "resumen:manana",
@@ -680,13 +761,13 @@ export function generarResumenManana(
     severity: "warning",
     repetirTrasDias: 1,
     title: "Tus compras de hoy",
-    message: `Hoy ${partes.join(" y ")}.${meta}`,
+    message: `Hoy ${texto}.${meta}`,
     actionType: comprar.length > 0 ? "open_new_order" : "open_purchases",
     actionPayload: {
       productos: aLista(lista),
       total: lista.length,
       huella: resumirTexto(
-        `${ids(comprar)}|${ids(quietosEnOrden)}|${demoradas.map((o) => o.folio).sort().join(",")}`,
+        `${ids(comprar)}|${ids(quietosEnOrden)}|${demoradas.map((o) => o.folio).sort().join(",")}${revisar.length > 0 ? `|${ids(revisar)}` : ""}`,
       ),
     },
   });
@@ -730,9 +811,8 @@ export function generarResumenCierre(
     }
   }
   if (pref.equilibrio) {
-    const { entradas, resultado } = simulacionReal(e.reporte);
-    const diario = fin(resultado.equilibrioDiario);
-    if (entradas.gastosFijosMes > 0 && diario > 0) {
+    const diario = metaDiaria(e.reporte);
+    if (diario !== null) {
       partes.push(
         dia.revenue >= diario
           ? "Superaste el punto de equilibrio diario."
@@ -747,7 +827,7 @@ export function generarResumenCierre(
     severity,
     repetirTrasDias: 1,
     title: "Así cerró tu día",
-    message: partes.join(" "),
+    message: `${partes.join(" ")}${pref.billetera || pref.equilibrio ? notaEstimado(e.reporte) : ""}`,
     actionType: "open_reports",
   });
 }

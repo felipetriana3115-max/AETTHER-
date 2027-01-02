@@ -222,7 +222,10 @@ export default function ReportesPage() {
   const simBase = useMemo(() => baseDesdeReporte(reporte), [reporte]);
   const [simEditado, setSimEditado] = useState<SimInputs | null>(null);
   const simValores = simEditado ?? simBase.inputs;
-  const simResultado = useMemo(() => calcularSimulacion(simValores), [simValores]);
+  const simResultado = useMemo(
+    () => calcularSimulacion(simValores, simBase.mesesReserva),
+    [simValores, simBase.mesesReserva],
+  );
   const simActivo = simEditado !== null && !mismasEntradas(simEditado, simBase.inputs);
 
   // ── Descarga del informe PDF ──────────────────────────────────────────────

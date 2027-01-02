@@ -8,6 +8,7 @@
  */
 
 import { supabase, getEmpresaIdActivaConReintentos } from "../auth";
+import { DIAS_VISIBLES } from "./badge";
 import {
   PREFERENCIAS_POR_DEFECTO,
   compararSeveridad,
@@ -36,8 +37,7 @@ export interface Notificacion {
 export type PreferenciasUsuario = Preferencias & { push: boolean };
 
 /** Lo que cabe en el panel; las alertas más viejas dejan de ser útiles. */
-const MAX_VISIBLES = 50;
-const DIAS_VISIBLES = 30;
+export const MAX_VISIBLES = 50;
 
 type Fila = {
   id: string;

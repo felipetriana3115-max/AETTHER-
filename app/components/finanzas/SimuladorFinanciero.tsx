@@ -103,10 +103,15 @@ export default function SimuladorFinanciero({ base, valores, resultado: s, activ
             label="Margen bruto"
             formato="pct"
             valor={valores.margenPct}
-            min={LIMITES_SIM.margenPct.min}
+            min={Math.min(0, Math.floor(b.margenPct), Math.floor(valores.margenPct))}
             max={LIMITES_SIM.margenPct.max}
             step={0.5}
             estimado={base.estimado.margenPct}
+            detalleEstimado={
+              base.costoEstimadoPct === null
+                ? undefined
+                : `${pctTxt(base.costoEstimadoPct, base.costoEstimadoPct < 1 ? 2 : 0)} del costo`
+            }
             onChange={(v) => set("margenPct", v)}
           />
           <CampoSim
@@ -160,7 +165,7 @@ export default function SimuladorFinanciero({ base, valores, resultado: s, activ
           {!s.margenValido && (
             <div role="alert" className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
               <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              Con un margen bruto de 0 % cada venta solo recupera su costo: no existe punto de equilibrio. Sube el margen para calcularlo.
+              Con un margen bruto de 0 % o menos las ventas no dejan ganancia: no existe punto de equilibrio. Sube el margen para calcularlo.
             </div>
           )}
 
@@ -192,7 +197,7 @@ export default function SimuladorFinanciero({ base, valores, resultado: s, activ
               label="Caja libre / mes"
               valor={cop(s.cajaLibreMes)}
               negativo={s.cajaLibreMes < 0}
-              nota={`Utilidad operativa ${cop(s.utilidadOperativaMes)} − retiros`}
+              nota={`Utilidad operativa ${cop(s.utilidadOperativaMes)} − retiros − reserva ${cop(s.aporteReservaMes)}`}
             />
             <Indicador
               icono={Wallet}
@@ -287,6 +292,7 @@ function CampoSim({
   max,
   step,
   estimado,
+  detalleEstimado,
   onChange,
 }: {
   label: string;
@@ -296,6 +302,8 @@ function CampoSim({
   max: number;
   step: number;
   estimado: boolean;
+  /** Qué parte es estimada ("40 % del costo"). Sin él, todo el valor lo es. */
+  detalleEstimado?: string;
   onChange: (v: number) => void;
 }) {
   const id = useId();
@@ -313,9 +321,13 @@ function CampoSim({
         {estimado && (
           <span
             className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300"
-            title="Sin datos reales suficientes en el periodo: valor estimado"
+            title={
+              detalleEstimado
+                ? "Margen del periodo; faltan costos reales de algunos productos"
+                : "Sin datos reales suficientes en el periodo: valor estimado"
+            }
           >
-            Estimado
+            Estimado{detalleEstimado ? `: ${detalleEstimado}` : ""}
           </span>
         )}
       </div>

@@ -13,6 +13,7 @@
 import { createBrowserClient } from "@supabase/ssr";
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { limpiarCatalogoRAM } from "./offline/catalogo-ram";
+import { actualizarBadgeApp } from "./notifications/badge";
 import { darDeBajaDispositivo } from "./notifications/baja-dispositivo";
 
 /**
@@ -175,6 +176,7 @@ export function clearSession(): void {
   // Apaga las alertas push de este dispositivo: en una tablet compartida, el
   // siguiente usuario no debe ver las cifras del dueño. No bloquea el logout.
   void darDeBajaDispositivo().catch((e) => console.warn("[auth] Alertas push sin desactivar:", e));
+  void actualizarBadgeApp(0); // y el número del ícono, que también era suyo
   // Cierra también la sesión de Supabase. Sin esto, `supabase.auth.getUser()`
   // seguiría devolviendo el usuario anterior (y su empresa) hasta el próximo
   // login, y el provider recargaría datos del tenant que se acaba de cerrar.

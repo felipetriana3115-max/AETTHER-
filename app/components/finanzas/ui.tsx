@@ -132,9 +132,12 @@ export function ModalFinanzas({ titulo, subtitulo, icono: Icono, bloqueado, onCl
     };
   }, []);
 
+  // En móvil el alto lo limita el propio fondo (`max-h-full` más su margen superior
+  // con la zona segura), no `dvh`: Safari < 15.4 y Chrome < 108 ignoran esa unidad
+  // y una lista larga empujaba el encabezado fuera de la pantalla.
   const panel = (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 pt-[max(2rem,calc(env(safe-area-inset-top)+0.5rem))] backdrop-blur-sm sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={titulo}
@@ -143,11 +146,11 @@ export function ModalFinanzas({ titulo, subtitulo, icono: Icono, bloqueado, onCl
       }}
     >
       <div
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-zinc-800 bg-zinc-900 shadow-2xl sm:max-h-[85vh] sm:rounded-2xl ${
+        className={`flex max-h-full w-full flex-col overflow-hidden rounded-t-2xl border border-zinc-800 bg-zinc-900 shadow-2xl sm:max-h-[85vh] sm:rounded-2xl ${
           ancho === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"
         }`}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3 sm:p-5">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-4 py-3 sm:p-5">
           <div className="min-w-0">
             <h3 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
               <Icono className="h-5 w-5 text-violet-400" aria-hidden="true" />
@@ -165,8 +168,8 @@ export function ModalFinanzas({ titulo, subtitulo, icono: Icono, bloqueado, onCl
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-800 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-800 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5">
           {pie}
         </div>
       </div>

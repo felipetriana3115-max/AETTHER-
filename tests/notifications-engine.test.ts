@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { FinancialReportSummary } from "../app/lib/finanzas";
 import { desplazarDia } from "../app/lib/analitica-ventas";
 import {
+  agregarSinExistencias,
   cajaLibreFinal,
   clasificarCompras,
   generarInsights,
@@ -260,4 +261,48 @@ test("todo insight cabe en la tabla y sale ordenado por gravedad", () => {
     assert.doesNotMatch(`${i.title} ${i.message}`, /NaN|Infinity|undefined|null/);
   }
   assert.equal(generarInsights(e)[0].severity, "critical");
+});
+
+test("stock negativo y bajo mínimo: una sola tarjeta, con todos en la lista", () => {
+  const rotacion = agregarSinExistencias(
+    rot(
+      producto({ name: "Arroz", units_sold: 60, days_with_sales: 20, stock: 6 }),
+      producto({ name: "Panela", units_sold: 30, days_with_sales: 20, stock: -4 }),
+      producto({ name: "Café", units_sold: 3, days_with_sales: 2, stock: -2, pending_units: 12 }),
+      producto({ name: "Sal", units_sold: 3, days_with_sales: 3, stock: 2, min_stock: 5 }),
+      producto({ name: "Pedida", units_sold: 10, days_with_sales: 3, stock: 2, min_stock: 5, pending_units: 20 }),
+    ),
+    [
+      { id: "Aceite", nombre: "Aceite", stock: -1, minimo: 0 },
+      { id: "Panela", nombre: "Panela", stock: -4, minimo: 0 }, // ya venía en la rotación
+    ],
+  );
+  const r = generarResumenManana(entrada({ rotacion }))!;
+  const lista = r.actionPayload.productos!;
+  assert.deepEqual(lista.map((p) => p.nombre), ["Panela", "Café", "Aceite", "Arroz", "Sal"]);
+  assert.equal(r.actionPayload.total, 5);
+  assert.match(r.message, /cuadra 3 productos con stock negativo \(el mayor: Panela, -4\)/);
+  assert.match(r.message, /1 producto por debajo del mínimo/);
+  assert.match(lista[0].detalle, /stock: -4.*pide unas 14/);
+  assert.match(lista[1].detalle, /Stock: -2 · tienes 12 por recibir/);
+  assert.match(lista[2].detalle, /Stock: -1 · registra la compra/);
+
+  const sin = { rotacion: rot(producto({ name: "Arroz", units_sold: 60, days_with_sales: 20, stock: 6 })) };
+  assert.deepEqual(claves(entrada({ rotacion })), claves(entrada(sin)));
+});
+
+test("los negativos no se pierden aunque la lista se recorte", () => {
+  const rotan = Array.from({ length: 30 }, (_, i) => producto({ name: `P${i}`, units_sold: 60, days_with_sales: 20, stock: 1 }));
+  const r = generarResumenManana(entrada({ rotacion: rot(...rotan, producto({ name: "Aceite", stock: -1 })) }))!;
+  assert.equal(r.actionPayload.productos![0].nombre, "Aceite");
+  assert.deepEqual([r.actionPayload.productos!.length, r.actionPayload.total], [20, 31]);
+});
+
+test("el margen estimado se dice con su porcentaje y sin ventas no hay meta", () => {
+  const aceite = rot(producto({ name: "Aceite", units_sold: 60, days_with_sales: 20, stock: 6 }));
+  // Margen real 30 % aunque el 80 % del costo sea estimado: 3M / 30 / 0,30 = 333.333
+  const r = generarResumenManana(entrada({ rotacion: aceite, reporte: reporte({ estimado: 80 }) }))!;
+  assert.match(r.message, /al menos .*333\.333\. El 80 % de los costos es estimado/);
+  const sinVentas = generarResumenManana(entrada({ rotacion: aceite, reporte: reporte({ ingresos: 0, bruta: 0 }) }))!;
+  assert.doesNotMatch(sinVentas.message, /Meta/);
 });

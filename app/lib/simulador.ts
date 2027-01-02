@@ -10,19 +10,24 @@
  *     divide y el resultado lo marca con `margenValido = false`.
  *   · Toda salida numérica pasa por `fin()` (nunca NaN / ±Infinity / -0).
  *
+ * CONCILIACIÓN: con las entradas de `baseDesdeReporte()` sin tocar, la utilidad
+ * operativa y la caja libre son las mismas de las Capas 1 y 2 de Reportes.
+ *
  * MES COMERCIAL: 30 días (mismo ciclo que el reporte del Bloque 1).
  */
 
 import type { FinancialReportSummary } from "./finanzas";
 
 export const DIAS_MES = 30;
+/** Meses en que se propone construir el fondo de reserva (Capa 2, PDF y simulador). */
+export const MESES_CONSTRUCCION_RESERVA = 6;
 export const HORIZONTES = [1, 3, 6, 12] as const;
 export type Horizonte = (typeof HORIZONTES)[number];
 
 export interface SimInputs {
   /** Venta diaria objetivo (COP). */
   ventaDiaria: number;
-  /** Margen bruto (%), 0–95. */
+  /** Margen bruto (%). Negativo si el periodo vendió por debajo del costo. */
   margenPct: number;
   /** Gastos fijos del local por mes (COP). */
   gastosFijosMes: number;
@@ -35,7 +40,7 @@ export type CampoNumerico = Exclude<keyof SimInputs, "horizonteMeses">;
 
 export const LIMITES_SIM: Record<CampoNumerico, { min: number; max: number }> = {
   ventaDiaria: { min: 0, max: 10_000_000_000 },
-  margenPct: { min: 0, max: 95 },
+  margenPct: { min: -100, max: 100 },
   gastosFijosMes: { min: 0, max: 100_000_000_000 },
   retirosMes: { min: 0, max: 100_000_000_000 },
 };
@@ -45,13 +50,13 @@ function fin(n: number): number {
   return Number.isFinite(n) && n !== 0 ? n : 0;
 }
 
-/** Acota una entrada a su rango; lo no finito cae al mínimo. */
+/**
+ * Acota una entrada a su rango; lo no finito cae a 0. No redondea: medio punto de
+ * margen ya descuadraba la utilidad frente a Reportes. La pantalla sí redondea.
+ */
 export function clampSim(campo: CampoNumerico, v: number): number {
   const { min, max } = LIMITES_SIM[campo];
-  if (!Number.isFinite(v)) return min;
-  const acotado = Math.min(max, Math.max(min, v));
-  // Margen con medio punto de resolución; montos en pesos enteros.
-  return campo === "margenPct" ? Math.round(acotado * 2) / 2 : Math.round(acotado);
+  return Math.min(max, Math.max(min, fin(v)));
 }
 
 export function esHorizonte(v: number): v is Horizonte {
@@ -85,6 +90,10 @@ export interface SimBase {
   inputs: SimInputs;
   /** true = el valor no sale de datos reales del periodo (se muestra "Estimado"). */
   estimado: Record<CampoNumerico, boolean>;
+  /** Parte (%) del costo del periodo que es estimada. null sin ventas que medir. */
+  costoEstimadoPct: number | null;
+  /** Meses de gastos que pide el fondo de reserva configurado. */
+  mesesReserva: number;
 }
 
 const DEFAULT_MARGEN = 25;
@@ -105,6 +114,8 @@ export function baseDesdeReporte(r: FinancialReportSummary | null): SimBase {
         horizonteMeses: 3,
       }),
       estimado: { ventaDiaria: true, margenPct: true, gastosFijosMes: true, retirosMes: true },
+      costoEstimadoPct: null,
+      mesesReserva: 0,
     };
   }
 
@@ -116,17 +127,10 @@ export function baseDesdeReporte(r: FinancialReportSummary | null): SimBase {
   const ingresos = fin(l1.net_revenue);
   const hayVentas = ingresos > 0 && fin(r.operational.sales_count) > 0;
 
-  // Margen: el real solo si hubo ventas y una parte relevante del costo es
-  // exacta; si no, el margen por defecto del tenant (Estimado).
-  const margenReal = l1.gross_margin_pct;
-  const coberturaExacta = r.cogs_coverage.exact_pct;
-  const margenConfiable =
-    hayVentas &&
-    typeof margenReal === "number" &&
-    Number.isFinite(margenReal) &&
-    margenReal > 0 &&
-    typeof coberturaExacta === "number" &&
-    coberturaExacta >= 50;
+  // Margen: con ventas, SIEMPRE el del periodo (el mismo de la Capa 1), aunque sea
+  // bajo o negativo; cuánto de su costo es estimado se informa aparte. El margen
+  // por defecto solo rellena el campo cuando no hay ventas.
+  const costoEstimadoPct = hayVentas ? fin(r.cogs_coverage.estimated_pct ?? 0) : null;
   const margenDefault = fin(r.meta.settings.default_gross_margin_pct) || DEFAULT_MARGEN;
 
   const gastos = fin(l1.operating_expenses) * aMes;
@@ -135,17 +139,19 @@ export function baseDesdeReporte(r: FinancialReportSummary | null): SimBase {
   return {
     inputs: normalizarSim({
       ventaDiaria: hayVentas ? ingresos / dias : 0,
-      margenPct: margenConfiable ? (margenReal as number) : margenDefault,
+      margenPct: hayVentas ? (fin(l1.gross_profit) / ingresos) * 100 : margenDefault,
       gastosFijosMes: gastos,
       retirosMes: retiros,
       horizonteMeses: 3,
     }),
     estimado: {
       ventaDiaria: !hayVentas,
-      margenPct: !margenConfiable,
+      margenPct: costoEstimadoPct === null || costoEstimadoPct > 0,
       gastosFijosMes: fin(l1.operating_expenses) <= 0,
       retirosMes: false,
     },
+    costoEstimadoPct,
+    mesesReserva: Math.max(0, fin(r.meta.settings.reserve_fund_months)),
   };
 }
 
@@ -162,7 +168,9 @@ export interface SimResultado {
   ventasMes: number;
   utilidadBrutaMes: number;
   utilidadOperativaMes: number;
-  /** Lo que queda en caja al mes tras gastos y retiros. */
+  /** Aporte mensual al fondo de reserva; nunca mayor que lo que sobra. */
+  aporteReservaMes: number;
+  /** Utilidad operativa − retiros − aporte a reserva (igual que la Capa 2). */
   cajaLibreMes: number;
   cajaLibreProyectada: number;
   horizonteMeses: Horizonte;
@@ -174,7 +182,7 @@ export interface SimResultado {
   motivo: string;
 }
 
-export function calcularSimulacion(entrada: SimInputs): SimResultado {
+export function calcularSimulacion(entrada: SimInputs, mesesReserva = 0): SimResultado {
   const i = normalizarSim(entrada);
   const margenValido = i.margenPct > 0;
   const m = i.margenPct / 100;
@@ -184,8 +192,14 @@ export function calcularSimulacion(entrada: SimInputs): SimResultado {
   const ventasMes = fin(i.ventaDiaria * DIAS_MES);
   const utilidadBrutaMes = fin(utilidadBrutaDiaria * DIAS_MES);
   const utilidadOperativaMes = fin(utilidadBrutaMes - i.gastosFijosMes);
-  const cajaLibreMes = fin(utilidadOperativaMes - i.retirosMes);
-  const cajaLibreProyectada = fin(cajaLibreMes * i.horizonteMeses);
+  const excedente = fin(utilidadOperativaMes - i.retirosMes);
+  const aporteIdeal = (i.gastosFijosMes * Math.max(0, fin(mesesReserva))) / MESES_CONSTRUCCION_RESERVA;
+  const aporteReservaMes = fin(Math.min(Math.max(excedente, 0), aporteIdeal));
+  const cajaLibreMes = fin(excedente - aporteReservaMes);
+  // Completado el plan de reserva, deja de apartarse el aporte.
+  const cajaLibreProyectada = fin(
+    excedente * i.horizonteMeses - aporteReservaMes * Math.min(i.horizonteMeses, MESES_CONSTRUCCION_RESERVA),
+  );
 
   let diaEquilibrio: number | null = null;
   if (utilidadBrutaDiaria > 0) {
@@ -202,23 +216,23 @@ export function calcularSimulacion(entrada: SimInputs): SimResultado {
   let motivo: string;
   if (!margenValido) {
     semaforo = "rojo";
-    motivo = "Con margen bruto de 0 % ninguna venta cubre los gastos: el negocio se descapitaliza.";
+    motivo = "Con margen bruto de 0 % o menos ninguna venta cubre los gastos: el negocio se descapitaliza.";
   } else if (utilidadOperativaMes < 0) {
     semaforo = "rojo";
     motivo = "Las ventas no alcanzan para pagar los gastos fijos del local.";
-  } else if (cajaLibreMes < 0) {
+  } else if (excedente < 0) {
     semaforo = "rojo";
     motivo = "Los retiros y el autoconsumo superan la utilidad del local: te estás descapitalizando.";
   } else if (
-    cajaLibreMes === 0 ||
-    (utilidadOperativaMes > 0 && cajaLibreMes < utilidadOperativaMes * 0.1) ||
+    excedente === 0 ||
+    (utilidadOperativaMes > 0 && excedente < utilidadOperativaMes * 0.1) ||
     (holguraPct !== null && holguraPct < 10)
   ) {
     semaforo = "amarillo";
     motivo = "Cubres gastos y retiros, pero con muy poco margen de seguridad.";
   } else {
     semaforo = "verde";
-    motivo = "El local cubre gastos y retiros y además deja caja libre.";
+    motivo = "El local cubre gastos y retiros, y todavía sobra.";
   }
 
   return {
@@ -228,6 +242,7 @@ export function calcularSimulacion(entrada: SimInputs): SimResultado {
     ventasMes,
     utilidadBrutaMes,
     utilidadOperativaMes,
+    aporteReservaMes,
     cajaLibreMes,
     cajaLibreProyectada,
     horizonteMeses: i.horizonteMeses,

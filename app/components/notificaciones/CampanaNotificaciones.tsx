@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
+import { actualizarBadgeApp } from "../../lib/notifications/badge";
 import { contarNoLeidas } from "../../lib/notifications/client";
 import { useRolSesion } from "../../lib/useRol";
 import type { PanelProps } from "./PanelNotificaciones";
@@ -27,6 +28,12 @@ export default function CampanaNotificaciones() {
   const [sinConexion, setSinConexion] = useState(false);
   const ultimaConsulta = useRef(0);
 
+  /** La campana y el ícono de la app muestran siempre el mismo número. */
+  const aplicarNoLeidas = useCallback((n: number) => {
+    setNoLeidas(n);
+    void actualizarBadgeApp(n);
+  }, []);
+
   useEffect(() => {
     if (!esAdminEmpresa) return;
     let activo = true;
@@ -37,7 +44,7 @@ export default function CampanaNotificaciones() {
       void contarNoLeidas().then((n) => {
         if (!activo) return;
         if (n === null) ultimaConsulta.current = 0; // falló: se reintenta al volver a la app
-        else setNoLeidas(n);
+        else aplicarNoLeidas(n);
       });
     };
     ultimaConsulta.current = 0;
@@ -47,7 +54,7 @@ export default function CampanaNotificaciones() {
       activo = false;
       document.removeEventListener("visibilitychange", consultar);
     };
-  }, [esAdminEmpresa]);
+  }, [esAdminEmpresa, aplicarNoLeidas]);
 
   const cerrar = useCallback(() => setAbierto(false), []);
 
@@ -99,7 +106,7 @@ export default function CampanaNotificaciones() {
           </span>
         )}
       </button>
-      {abierto && Panel && <Panel onClose={cerrar} onNoLeidas={setNoLeidas} />}
+      {abierto && Panel && <Panel onClose={cerrar} onNoLeidas={aplicarNoLeidas} />}
     </>
   );
 }

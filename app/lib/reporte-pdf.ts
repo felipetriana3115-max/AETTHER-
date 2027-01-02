@@ -503,14 +503,17 @@ export function construirReportePdf(d: DatosReportePdf): ArrayBuffer {
     m.y += 4;
     m.fila("Punto de equilibrio diario", s.equilibrioDiario === null ? "Sin margen" : cop(s.equilibrioDiario), {
       bold: true,
-      nota: s.margenValido ? undefined : "Con margen de 0 % no existe punto de equilibrio.",
+      nota: s.margenValido ? undefined : "Con margen de 0 % o menos no existe punto de equilibrio.",
     });
     m.fila(
       "Día estimado de equilibrio",
       s.diaEquilibrio === null ? `No se alcanza en ${DIAS_MES} días` : `Día ${s.diaEquilibrio} del mes`,
     );
     m.fila("Utilidad operativa / mes", cop(s.utilidadOperativaMes));
-    m.fila("Caja libre / mes", cop(s.cajaLibreMes), { color: s.cajaLibreMes < 0 ? C.rojo : C.texto });
+    m.fila("Caja libre / mes", cop(s.cajaLibreMes), {
+      color: s.cajaLibreMes < 0 ? C.rojo : C.texto,
+      nota: `Ya descuenta ${cop(s.aporteReservaMes)} de aporte a la reserva.`,
+    });
     m.fila(`Caja libre proyectada (${s.horizonteMeses} m)`, cop(s.cajaLibreProyectada), {
       bold: true,
       color: s.cajaLibreProyectada < 0 ? C.rojo : C.verde,

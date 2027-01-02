@@ -1,9 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, Bell, Check, CheckCircle2, Loader2, OctagonAlert, Settings, type LucideIcon } from "lucide-react";
 import {
+  MAX_VISIBLES,
+  contarNoLeidas,
   listarNotificaciones,
   marcarLeidas,
   ordenarNotificaciones,
@@ -41,6 +43,7 @@ export default function PanelNotificaciones({ onClose, onNoLeidas }: PanelProps)
   const [error, setError] = useState<string | null>(null);
   const [intento, setIntento] = useState(0);
   const [enPreferencias, setEnPreferencias] = useState(false);
+  const ultimaMarca = useRef(0);
 
   useEffect(() => {
     let activo = true;
@@ -49,7 +52,8 @@ export default function PanelNotificaciones({ onClose, onNoLeidas }: PanelProps)
         if (!activo) return;
         setLista(l);
         setError(null);
-        onNoLeidas(l.filter((n) => !n.leida).length);
+        // Con la lista llena puede haber más sin leer: vale el conteo de la campana.
+        if (l.length < MAX_VISIBLES) onNoLeidas(l.filter((n) => !n.leida).length);
       })
       .catch((e: unknown) => {
         if (activo) setError(mensajeError(e));
@@ -64,11 +68,15 @@ export default function PanelNotificaciones({ onClose, onNoLeidas }: PanelProps)
   /** Optimista: se pinta ya y, si el servidor falla, se recarga lo real. */
   async function marcar(ids: string[]) {
     if (!lista || ids.length === 0) return;
+    const marca = ++ultimaMarca.current;
     const nueva = lista.map((n) => (ids.includes(n.id) ? { ...n, leida: true } : n));
     setLista(ordenarNotificaciones(nueva));
     onNoLeidas(nueva.filter((n) => !n.leida).length);
     try {
       await marcarLeidas(ids);
+      // Conteo real: puede haber pendientes que no caben en el panel.
+      const quedan = await contarNoLeidas();
+      if (quedan !== null && marca === ultimaMarca.current) onNoLeidas(quedan);
     } catch (e) {
       setError(mensajeError(e));
       setIntento((i) => i + 1);
