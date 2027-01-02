@@ -4,6 +4,7 @@
 
 import { createECDH } from "node:crypto";
 import { WebPushError, sendNotification } from "web-push";
+import { normalizarClaveVapid } from "./clave-vapid";
 import type { Enviar, Franja } from "./server";
 
 /**
@@ -50,7 +51,7 @@ function esParVapid(publicKey: string, privateKey: string): boolean {
 }
 
 export function crearEnviador(): Enviar {
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+  const publicKey = normalizarClaveVapid(process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY);
   const privateKey = process.env.VAPID_PRIVATE_KEY;
   const subject = process.env.VAPID_SUBJECT;
   if (!publicKey || !privateKey || !subject) {
